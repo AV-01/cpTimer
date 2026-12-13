@@ -34,11 +34,11 @@ export const MVP_PANEL_IDS = ['timer', 'scramble', 'stats', 'times', 'camera'] a
 const SPACER = /^spacer-[1-9]\d{0,3}$/;
 export const isSpacer = (id: string): id is SpacerId => SPACER.test(id);
 
-export const CARD_IDS: readonly FixedPanelId[] = ['camera'];
+export const CARD_IDS: readonly FixedPanelId[] = ['camera', 'preview'];
 
-/** The optional feature (see features.ts) that shows each card panel. */
+/** The optional feature (see features.ts) that shows each optional card. */
 export const CARD_FEATURE: Partial<Record<PanelId, FeatureId>> = {
-  camera: 'camera',
+  preview: 'preview',
 };
 
 export const PANEL_NAMES: Record<FixedPanelId, string> = {
@@ -215,7 +215,7 @@ const column = (dir: Dir, parts: [Node | null, number][]): Node | null => {
 /**
  * csTimer's look, which most cubers already know: a sidebar on the left with
  * statistics over the times list; to its right the scramble on top and timer
- * prominent, with a local camera card below only when video recording is enabled.
+ * prominent, with the built-in camera panel to its right.
  */
 export function defaultLayout(visible: readonly PanelId[]): Node | null {
   const has = (id: PanelId) => visible.includes(id);
@@ -223,8 +223,10 @@ export function defaultLayout(visible: readonly PanelId[]): Node | null {
   const main = column('col', [
     // Two lines of a 3x3 scramble; a longer one shrinks to fit (csTimer's auto size).
     [maybe('scramble'), 0.12],
-    [maybe('timer'), 0.64],
-    [maybe('camera'), 0.24],
+    [column('row', [
+      [maybe('timer'), 0.68],
+      [maybe('camera'), 0.32],
+    ]), 0.88],
   ]);
   const sidebar = column('col', [
     // Room for csTimer's five rows (time, mo3, ao5, ao12, ao100) and the footer.
@@ -235,7 +237,10 @@ export function defaultLayout(visible: readonly PanelId[]): Node | null {
     [sidebar, SIDEBAR_SHARE],
     [main, 1 - SIDEBAR_SHARE],
   ]);
-  return root && tidy(root);
+  if (!root) return null;
+  const base = tidy(root);
+  const fixed = new Set<PanelId>(['scramble', 'timer', 'camera', 'stats', 'times']);
+  return visible.filter((id): id is FixedPanelId => !fixed.has(id) && !isSpacer(id)).reduce((tree, id) => addPanel(tree, id), base);
 }
 
 // ---- docking -------------------------------------------------------------------------
@@ -451,6 +456,9 @@ export function movePanel(tree: Node, id: PanelId, side: Side): Node {
 /** Where a panel that is not in the tree goes: cards join the card row, stats and times the sidebar. */
 function addPanel(tree: Node, id: FixedPanelId): Node {
   const present = new Set(panelIds(tree));
+  if (id === 'camera') {
+    return present.has('timer') ? insertBeside(tree, 'timer', id, 'right') : attachAtEdge(tree, id, 'right');
+  }
   if (CARD_IDS.includes(id)) {
     const lastCard = CARD_IDS.filter((c) => present.has(c)).at(-1);
     if (lastCard) return insertBeside(tree, lastCard, id, 'right');

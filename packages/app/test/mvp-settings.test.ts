@@ -27,6 +27,6 @@ describe('MVP settings navigation', () => {
 
   it('keeps only core timer panels and the local recording panel', () => {
     expect(MVP_PANEL_IDS).toEqual(['timer', 'scramble', 'stats', 'times', 'camera']);
-    expect(CARD_IDS).toEqual(['camera']);
+    expect(CARD_IDS).toEqual(['camera', 'preview']);
   });
 });

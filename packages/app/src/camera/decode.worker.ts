@@ -2,7 +2,7 @@
 import type { FrameObservation, Move } from '@cube/contracts';
 import { applyMoves, isSolved } from '@cube/engine';
 import { scrambledFacelets, type Penalty } from '@cube/timer';
-import { cameraTimeline, startGripFor, decodeRealVideo, gripsFor } from '@cube/decoder';
+import { cameraTimeline, startGripFor, decodeRealVideo, decodeFastVideo, gripsFor } from '@cube/decoder';
 import { classifyFinish, FINISH_GRACE_MS } from './finish-penalty.js';
 import { alignTrack, DEFAULT_START, gripPose, nearestGrip, poseAt, regripTime, type Orientation, type PoseSample } from '../cube3d/pov.js';
 import { cameraPoseTrack, projectCuberTrack, solvePovTrack, stablePoseGrip } from './camera-pose-track.js';
@@ -12,6 +12,7 @@ export interface DecodeRequest {
   scramble: string;
   startMs: number;
   stopMs: number;
+  preset?: 'standard' | 'fast';
   /** The solver's own algorithms (OLL and PLL), tried first for the last layer. */
   ownAlgs?: string[];
   /** How the solver holds the cube to start, as fixed faces (U white, F green, R red, D yellow, L orange, B blue). */
@@ -32,9 +33,16 @@ function startGrip(out: Parameters<typeof startGripFor>[0], o: DecodeRequest['or
   return g >= 0 ? g : undefined;
 }
 
-export function decodeVideoRequest({ observations, scramble, startMs, stopMs, ownAlgs, orientation, cuberPov, povTransform }: DecodeRequest): DecodeReply {
+export function decodeVideoRequest({ observations, scramble, startMs, stopMs, ownAlgs, orientation, cuberPov, povTransform, preset = 'standard' }: DecodeRequest): DecodeReply {
   try {
-    const out = decodeRealVideo(observations, scramble, { startMs, stopMs: stopMs + FINISH_GRACE_MS, ownAlgs,
+    // The Fast solve path mirrors standalone CLI: trim search observations,
+    // but retain the full short tail for browser presentation and finish checks.
+    const searchFrames = preset === 'fast'
+      ? observations.filter((o) => o.tMs >= startMs - 60 && o.tMs <= stopMs + 100)
+      : observations;
+    const out = preset === 'fast'
+      ? decodeFastVideo(searchFrames, scramble, { startMs, stopMs, ownAlgs })
+      : decodeRealVideo(observations, scramble, { startMs, stopMs: stopMs + FINISH_GRACE_MS, ownAlgs,
       lastLayerHold: (cuberPov || povTransform) ? (path, k) => {
         const t = path.moves[k - 1]!.tMs;
         const camera = cameraPoseTrack(observations, path, startMs, t + 220);
@@ -48,7 +56,7 @@ export function decodeVideoRequest({ observations, scramble, startMs, stopMs, ow
     const initial = start ? nearestGrip(start) : startGrip(out, orientation);
     const track = cuberPov ? alignTrack(cameraPoses, cuberPov) : povTransform ? projected
       : alignTrack(cameraPoses, initial === undefined ? DEFAULT_START : gripPose(initial));
-    const grips = gripsFor(out, observations, startMs, initial, track.length ? (t) => stablePoseGrip(track, t - startMs) : undefined);
+    const grips = gripsFor(out, searchFrames, startMs, initial, track.length ? (t) => stablePoseGrip(track, t - startMs) : undefined);
     const moves = cameraTimeline(out, startMs, grips, (lo, hi, from, to) => {
       const t = regripTime(track, lo - startMs, hi - startMs, gripPose(from), gripPose(to));
       return t === undefined ? undefined : startMs + t;

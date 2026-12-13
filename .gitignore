@@ -28,3 +28,6 @@ tools/msvision/detector.py
 
 # Local-only third-party rank graphics; not included in production builds.
 /packages/app/local-rank-art/
+
+# Generated runtime assets from the pinned ONNX Runtime dependency.
+/packages/app/public/vendor/ort/

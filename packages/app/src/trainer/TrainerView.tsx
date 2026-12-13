@@ -17,11 +17,7 @@ const s2 = (ms: number) => (ms / 1000).toFixed(2);
 /** Keeps "0.19 s" together so a unit never wraps onto its own line. */
 const glue = (text: string) => text.replace(/(\d) s\b/g, '$1\u00a0s').replace(/(\d) moves\b/g, '$1\u00a0moves');
 
-interface Props {
-  onLoadSamples: () => void;
-}
-
-export function TrainerView({ onLoadSamples }: Props) {
+export function TrainerView() {
   const { loaded, solveCount, stats, sheet, setEntry, addDrill } = useTrainerData();
   const [set, setSet] = useState<CaseSet>('pll');
   const [open, setOpen] = useState<CaseDef | null>(null);
@@ -109,12 +105,8 @@ export function TrainerView({ onLoadSamples }: Props) {
                 {loaded && solveCount === 0 ? (
                   <>
                     <p>
-                      The trainer reads every case from solves that have moves (virtual cube, smart cube, sample
-                      solves), and from your drills. Mark cases you have not learned in the grid, or drill a set.
+                      The trainer reads every case from solves that have moves (virtual cube or smart cube), and from your drills. Mark cases you have not learned in the grid, or drill a set.
                     </p>
-                    <button type="button" onClick={onLoadSamples}>
-                      Load sample solves
-                    </button>
                   </>
                 ) : (
                   <p>Nothing stands out in {set.toUpperCase()} yet. Drill a set to measure every case.</p>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { Icon } from '../components/Modal.js';
 import { ContextMenu, type ContextMenuEntry } from '../components/ContextMenu.js';
 import { isConfigurable } from './panel-options.js';
-import { CARD_IDS, MVP_PANEL_IDS, addSpacer, isSpacer, panelName, removePanel, normalise, type Node, type PanelId, type Path, type Side } from './model.js';
+import { CARD_IDS, PANEL_IDS, addSpacer, isSpacer, panelName, removePanel, normalise, type Node, type PanelId, type Path, type Side } from './model.js';
 import { useGestures, type Drag, type Gestures } from './useGestures.js';
 import { useStacked } from './useStacked.js';
 import './TimerScreen.css';
@@ -31,6 +31,8 @@ interface Props {
 }
 
 /** Cards keep the class that sizes their content. */
+const removable = (id: PanelId) => id !== 'timer' && id !== 'camera';
+
 const PANEL_CLASS: Partial<Record<PanelId, string>> = {
   camera: 'card camera-card',
   preview: 'card preview-card',
@@ -52,7 +54,7 @@ const HINT =
  */
 export function TimerScreen({ nodes, layout: stored, onLayout, editing, onDone, onRemove, onRestore, onReset, onConfigure, onEdit, panelMenus }: Props) {
   const stacked = useStacked();
-  const key = MVP_PANEL_IDS.filter((id) => nodes[id]).join(',');
+  const key = PANEL_IDS.filter((id) => nodes[id]).join(',');
   const visible = useMemo(() => (key ? (key.split(',') as PanelId[]) : []), [key]);
   const layout = useMemo(() => normalise(stored, visible), [stored, visible]);
 
@@ -145,7 +147,7 @@ function TreeScreen({ nodes, layout, onLayout, editing, onDone, onRemove: remove
     const timer = setTimeout(() => setFlash(null), 1600);
     return () => clearTimeout(timer);
   }, [flash]);
-  const removed = MVP_PANEL_IDS.filter((id) => id !== 'timer' && !nodes[id]);
+  const removed = PANEL_IDS.filter((id) => removable(id) && !nodes[id]);
   // A spacer only lives in the tree; the other panels are switched off in the settings.
   const onRemove = (id: PanelId) => {
     if (!isSpacer(id)) return removeFixed(id);
@@ -181,7 +183,7 @@ function TreeScreen({ nodes, layout, onLayout, editing, onDone, onRemove: remove
             { kind: 'label', label: panelName(menu.id) },
             ...(onConfigure && isConfigurable(menu.id) ? [{ label: 'Configure…', onSelect: () => onConfigure(menu.id) }] : []),
             ...(onEdit ? [{ label: 'Edit layout', onSelect: onEdit }] : []),
-            ...(menu.id !== 'timer'
+            ...(removable(menu.id)
               ? [{ kind: 'separator' as const }, { label: `Remove ${panelName(menu.id)}`, danger: true, onSelect: () => onRemove(menu.id) }]
               : []),
           ]}
@@ -298,7 +300,7 @@ function PanelChrome({ id, ctx }: { id: PanelId; ctx: Context }) {
           if (e.key === 'Enter') {
             e.preventDefault();
             ctx.onDone();
-          } else if ((e.key === 'Delete' || e.key === 'Backspace') && id !== 'timer') {
+          } else if ((e.key === 'Delete' || e.key === 'Backspace') && removable(id)) {
             e.preventDefault();
             ctx.onRemove(id);
           } else ctx.gestures.onTitleKey(id)(e);
@@ -326,7 +328,7 @@ function PanelChrome({ id, ctx }: { id: PanelId; ctx: Context }) {
           <Icon name="settings" size={14} />
         </div>
       )}
-      {id !== 'timer' && (
+      {removable(id) && (
         <div
           role="button"
           tabIndex={0}

@@ -6,7 +6,7 @@
  * turns settings plus a choice into a settings patch, and a patch into the
  * snapshot that undoes it.
  */
-import { CARD_FEATURE, MVP_PANEL_IDS, type FixedPanelId } from '../layout/model.js';
+import { CARD_FEATURE, PANEL_IDS, type FixedPanelId } from '../layout/model.js';
 import { normaliseSounds } from '../sound/sounds.js';
 import type { Settings } from '../data/settings.js';
 import { readableOn, themeById, type Theme } from './themes.js';
@@ -60,8 +60,8 @@ export const contentsLabel = (components: readonly Component[]): string => {
 /** The panels a layout shows (the timer always), from the settings that decide it. */
 export function shownPanels(s: Settings): FixedPanelId[] {
   const hidden = s.hiddenPanels ?? [];
-  return MVP_PANEL_IDS.filter((id) => {
-    if (id === 'timer') return true;
+  return PANEL_IDS.filter((id) => {
+    if (id === 'timer' || id === 'camera') return true;
     const feature = CARD_FEATURE[id];
     return feature ? !!s.features[feature] : !hidden.includes(id);
   });

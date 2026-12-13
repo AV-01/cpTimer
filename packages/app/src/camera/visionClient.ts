@@ -1,5 +1,7 @@
 import type { FrameObservation } from '@cube/contracts';
 
+export const LOCAL_VISION_ENABLED = import.meta.env.DEV;
+
 export const VISION_URL = '/api/cptimer-vision';
 
 export interface VisionStatus {
@@ -11,10 +13,13 @@ export interface VisionStatus {
 }
 
 export async function visionStatus(signal?: AbortSignal): Promise<VisionStatus | null> {
+  if (!LOCAL_VISION_ENABLED) return null;
   try {
     const r = await fetch(`${VISION_URL}/health`, { signal });
-    const body = await r.json().catch(() => ({})) as Omit<VisionStatus, 'ok'> & { ok?: boolean };
-    return { ...body, ok: r.ok && body.ok !== false };
+    if (!r.ok || !r.headers.get('content-type')?.includes('application/json')) return null;
+    const body = await r.json() as VisionStatus | null;
+    if (!body || typeof body.ok !== 'boolean') return null;
+    return { ...body, ok: body.ok };
   } catch {
     return null;
   }

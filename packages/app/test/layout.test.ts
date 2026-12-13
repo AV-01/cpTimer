@@ -60,7 +60,7 @@ describe('defaultLayout', () => {
     }
   });
 
-  it('prioritises stats, solve history, scramble and timer, with recording below the timer', () => {
+  it('prioritises stats, solve history, scramble and timer, with the camera to the right of the timer', () => {
     const root = def();
     expect(root).toMatchObject({ kind: 'split', dir: 'row' });
     if (root.kind !== 'split') return;
@@ -70,9 +70,10 @@ describe('defaultLayout', () => {
     expect(right).toMatchObject({ kind: 'split', dir: 'col' });
     if (left.kind !== 'split' || right!.kind !== 'split') return;
     expect(panelIds(left)).toEqual(['stats', 'times']);
-    expect(right.children.map((c) => (c.kind === 'panel' ? c.id : 'row'))).toEqual(['scramble', 'timer', 'camera']);
+    expect(right.children.map((c) => (c.kind === 'panel' ? c.id : c.dir))).toEqual(['scramble', 'row']);
     expect(right.sizes[0]!).toBeLessThan(right.sizes[1]!);
-    expect(panelIds(right.children[2]!)).toEqual(['camera']);
+    expect(panelIds(right.children[1]!)).toEqual(['timer', 'camera']);
+    expect(right.children[1]).toMatchObject({ sizes: [0.68, 0.32] });
   });
 
   it('starts with a left sidebar, so the top bar can line up with it', () => {
@@ -348,15 +349,17 @@ describe('keyboard helpers', () => {
   it('finds the neighbour across the nearest divider', () => {
     expect(neighbour(tree, 'timer', 'left')).toBe('times');
     expect(neighbour(tree, 'timer', 'top')).toBe('scramble');
-    expect(neighbour(tree, 'timer', 'right')).toBeNull();
+    expect(neighbour(tree, 'timer', 'right')).toBe('camera');
     expect(neighbour(tree, 'stats', 'bottom')).toBe('times');
     expect(neighbour(tree, 'times', 'right')).toBe('timer');
   });
 
   it('docks beside the neighbour, or onto the workspace edge when there is none', () => {
     const swapped = movePanel(tree, 'timer', 'top');
-    expect(pathTo(swapped, 'timer')!.at(-1)).toBeLessThan(pathTo(swapped, 'scramble')!.at(-1)!);
-    const toEdge = movePanel(tree, 'timer', 'right');
+    expect(panelIds(swapped).indexOf('timer')).toBeLessThan(panelIds(swapped).indexOf('scramble'));
+    const besideCamera = movePanel(tree, 'timer', 'right');
+    expect(panelIds(besideCamera).indexOf('camera')).toBeLessThan(panelIds(besideCamera).indexOf('timer'));
+    const toEdge = movePanel(besideCamera, 'timer', 'right');
     expectTidy(toEdge);
     expect(toEdge).toMatchObject({ kind: 'split', dir: 'row' });
     expect((toEdge as { children: Node[] }).children.at(-1)).toEqual(panel('timer'));
@@ -365,8 +368,8 @@ describe('keyboard helpers', () => {
 
   it('finds the divider on a side of a panel', () => {
     expect(dividerToward(tree, 'timer', 'left')).toEqual({ path: [], index: 0 });
-    expect(dividerToward(tree, 'timer', 'right')).toBeNull();
-    expect(dividerToward(tree, 'timer', 'bottom')).toEqual({ path: [1], index: 1 });
+    expect(dividerToward(tree, 'timer', 'right')).toEqual({ path: [1, 1], index: 0 });
+    expect(dividerToward(tree, 'timer', 'bottom')).toBeNull();
   });
 });
 

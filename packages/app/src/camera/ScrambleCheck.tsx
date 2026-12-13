@@ -15,12 +15,12 @@ export function ScrambleCheck({ view, calibration }: {
     return (
       <div className="scheck" role="status">
         <p className="scheck-line muted">
-          Scramble check needs the local cpTimer model service. Check the model files and Python/FFmpeg setup, then turn the check off and on.
+          Browser camera vision is unavailable. {view.note || 'Check WebGPU support and reload the page, then retry.'}
         </p>
       </div>
     );
   const r = view.result;
-  if (!r || view.status === 'connecting') return <div className="scheck" role="status"><p className="scheck-line muted">Looking for the cube…</p></div>;
+  if (!r || view.status === 'connecting') return <div className="scheck" role="status"><p className="scheck-line muted">{view.note || 'Starting browser camera vision…'}</p></div>;
   if (view.scrambling) return <div className="scheck" role="status" aria-live="polite"><p className="scheck-line muted">Scrambling… show the cube when you're done</p></div>;
   const pct = r.probability === null ? null : Math.round(r.probability * 100);
   const headline =

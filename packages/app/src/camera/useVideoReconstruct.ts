@@ -1,7 +1,7 @@
 /**
- * Reconstructs filmed solves one at a time: the solve's clip goes to cpTimer's local model service (which fits the
- * solve's frames), the observations are decoded into moves in a worker, and the moves are saved on the solve
- * as a `video` reconstruction. Runs in the background; the status says what it is doing.
+ * Reconstructs filmed solves locally in the browser: pinned public model checkpoints are downloaded directly at
+ * reconstruction time, video frames are fitted on-device, and the observations are decoded in a worker.
+ * Solve footage never leaves this browser.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FrameObservation, TimedMove } from '@cube/contracts';
@@ -9,8 +9,7 @@ import type { Penalty } from '@cube/timer';
 import { db, loadSettings } from '../data/db.js';
 import type { OrientationColour } from '../data/settings.js';
 import type { DecodeReply, DecodeRequest } from './decode.worker.js';
-import { finishPenaltyPatch } from './finish-penalty.js';
-import { ClipJobGone, visionClipStart, visionClipWait, visionHealthy } from './visionClient.js';
+import { FINISH_GRACE_MS, finishPenaltyPatch } from './finish-penalty.js';
 import { cameraBoxTrack } from '../share/follow.js';
 
 /** Colour to the fixed face it is the centre of (U white, F green, R red, D yellow, L orange, B blue). */
@@ -19,15 +18,16 @@ const FACE_OF: Record<OrientationColour, string> = { white: 'U', yellow: 'D', gr
 export type ReconstructStatus =
   | { stage: 'idle' }
   | { stage: 'reading'; solveId: string; fraction: number; queued: number }
+  | { stage: 'downloading'; solveId: string; modelName: string; fraction: number; attempt: number; queued: number }
+  | { stage: 'loading-models'; solveId: string; modelName: string; fraction: number; queued: number }
   | { stage: 'decoding'; solveId: string; queued: number }
   | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null }
   | { stage: 'failed'; solveId: string; reason: string };
 
-/** `jobId`: the local fitter's job for this solve's clip, once sent (it keeps running across page reloads). */
-interface Job { solveId: string; scramble: string; jobId?: string }
+interface Job { solveId: string; scramble: string }
 
-/** Reconstructions not finished yet, kept across page reloads (per browser; the work itself is on the server). */
-const SAVED_KEY = 'cube-timer:reconstruct-queue';
+/** Reconstructions not finished yet, kept across page reloads in this browser. */
+const SAVED_KEY = 'cube-timer:reconstruct-queue:v2';
 function loadSaved(): Job[] {
   try { const v = JSON.parse(localStorage.getItem(SAVED_KEY) ?? '[]') as unknown; return Array.isArray(v) ? (v as Job[]) : []; } catch { return []; }
 }
@@ -83,29 +83,33 @@ export function useVideoReconstruct(): VideoReconstruct {
       try {
         const video = await db.videos.get(job.solveId);
         if (!video) throw new Error('no video saved for this solve');
-        if (!(await visionHealthy())) throw new Error('cpTimer model service not ready (check ONNX weights, Python dependencies, and FFmpeg)');
         const { startMs, stopMs } = video.markers;
         setStatus({ stage: 'reading', solveId: job.solveId, fraction: 0, queued });
+        const { observeBrowserVideo } = await import('./browser-model-observe.js');
+        const onModelProgress = (modelName: string, fraction: number, attempt: number, source: 'network' | 'cache') => {
+          if (!alive.current) return;
+          setStatus(source === 'network'
+            ? { stage: 'downloading', solveId: job.solveId, modelName, fraction, attempt, queued }
+            : { stage: 'loading-models', solveId: job.solveId, modelName, fraction, queued });
+        };
         const onProgress = (fraction: number) => alive.current && setStatus({ stage: 'reading', solveId: job.solveId, fraction, queued });
-        let observations: FrameObservation[] | null = null;
-        if (job.jobId) {
-          // Picked up after a page reload: the server kept fitting meanwhile.
-          try { observations = await visionClipWait(job.jobId, onProgress); } catch (err) { if (!(err instanceof ClipJobGone)) throw err; }
-        }
-        if (!observations) {
-          console.info('reconstruct: sending clip', job.solveId, video.blob.size, 'bytes', video.markers);
-          job.jobId = await visionClipStart(video.blob, { startMs, stopMs, scramble: job.scramble, solveId: job.solveId });
-          persist();
-          observations = await visionClipWait(job.jobId, onProgress);
-        }
+        const observations = await observeBrowserVideo(
+          video.blob,
+          Math.max(0, startMs - 350),
+          Math.min(video.markers.durationMs, stopMs + FINISH_GRACE_MS),
+          onModelProgress,
+          onProgress,
+        );
+        console.info('Browser reconstruction: fitted frames', observations.filter((o) => o.cubeFound).length, 'of', observations.length);
         setStatus({ stage: 'decoding', solveId: job.solveId, queued });
         // The solver's own last-layer algorithms (from the alg sheet) are tried before the reference ones.
         const ownAlgs = (await db.algSheet.toArray()).map((e) => e.alg?.trim() ?? '').filter(Boolean);
         const { cuberPov, povTransform } = (await db.solves.get(job.solveId)) ?? {};
         const orient = (await loadSettings()).solvingOrientation;
         const orientation = orient && { top: FACE_OF[orient.top], front: FACE_OF[orient.front] };
-        const reply = await decodeInWorker({ observations, scramble: job.scramble, startMs, stopMs, ownAlgs, orientation, cuberPov, povTransform: povTransform ?? undefined });
+        const reply = await decodeInWorker({ observations, scramble: job.scramble, startMs, stopMs, ownAlgs, orientation, preset: 'fast', cuberPov, povTransform: povTransform ?? undefined });
         if (!reply.ok) throw new Error(reply.error);
+        if (!reply.solved) throw new Error('The reconstruction did not replay to a solved cube. No result was saved.');
         const confidence = reply.solved ? 0.9 : 0.6;
         const moves: TimedMove[] = reply.moves.map((m) => {
           // Inspection rotations end before the start (that is what marks them as inspection); others are instant.
@@ -162,6 +166,8 @@ export function useVideoReconstruct(): VideoReconstruct {
 export function reconstructNote(s: ReconstructStatus): string | null {
   switch (s.stage) {
     case 'reading': return `Reading video${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`;
+    case 'downloading': return `Downloading ${s.modelName} (${s.attempt}/3)…${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : ''}`;
+    case 'loading-models': return `Loading verified ${s.modelName}…`;
     case 'decoding': return 'Working out the moves…';
     case 'done': return s.finishPenalty
       ? `Done: ${s.moves} moves. ${s.finishPenalty} from the camera finish check.`
@@ -172,12 +178,18 @@ export function reconstructNote(s: ReconstructStatus): string | null {
 }
 
 /**
- * How far a solve's reconstruction has got, 0..1, or null when it isn't being reconstructed. Reading the
- * video is most of the wait (to 0.85); working out the moves is the rest.
+ * How far a solve's reconstruction has got, 0..1, or null when it isn't being reconstructed. Model downloads
+ * take the first 20%, reading the video the next 65%, and working out the moves the rest.
  */
 export function reconstructProgress(r: Pick<VideoReconstruct, 'status' | 'queued'>, solveId: string): number | null {
   const s = r.status;
-  if (s.stage === 'reading' && s.solveId === solveId) return 0.85 * s.fraction;
+  if (s.stage === 'downloading' && s.solveId === solveId) {
+    return s.modelName === 'cube-bbox-640.onnx' ? 0.1 * s.fraction : 0.1 + 0.1 * s.fraction;
+  }
+  if (s.stage === 'loading-models' && s.solveId === solveId) {
+    return s.modelName === 'cube-bbox-640.onnx' ? 0.1 : 0.2;
+  }
+  if (s.stage === 'reading' && s.solveId === solveId) return 0.2 + 0.65 * s.fraction;
   if (s.stage === 'decoding' && s.solveId === solveId) return 0.9;
   return r.queued.includes(solveId) ? 0 : null;
 }

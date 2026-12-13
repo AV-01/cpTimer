@@ -18,12 +18,14 @@
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
     "prepare:licenses": "node scripts/prepare-third-party-notices.mjs",
-    "build": "npm run prepare:4x4 && npm run prepare:licenses && npm run build -w @cube/app",
+    "build": "npm run prepare:4x4 && npm run prepare:ort && npm run prepare:licenses && npm run build -w @cube/app",
     "smoke": "node scripts/smoke.mjs",
     "dev": "npm run dev -w @cube/app",
     "start": "npm run dev -w @cube/app -- --port 5174",
     "prepare:4x4": "node scripts/replace-cubing-4x4-helper.mjs",
-    "postinstall": "npm run prepare:4x4"
+    "postinstall": "npm run prepare:4x4",
+    "prepare:ort": "node scripts/prepare-browser-ort.mjs",
+    "test:reconstruction-release": "node scripts/check-browser-reconstruction.cjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",

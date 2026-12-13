@@ -29,3 +29,16 @@ export function frameCube(box: CubeBox | undefined, videoW: number, videoH: numb
     y: clamp((.5 - box.y - box.h / 2) * h * zoom, -edgeY, edgeY),
   };
 }
+
+/** The same detected box projected over the mirrored, zoomed source video. */
+export function overlayCube(box: CubeBox | undefined, videoW: number, videoH: number, panelW: number, panelH: number) {
+  if (!box || !validBox(box) || ![videoW, videoH, panelW, panelH].every((v) => Number.isFinite(v) && v > 0)) return null;
+  const crop = frameCube(box, videoW, videoH, panelW, panelH);
+  const scale = Math.min(panelW / videoW, panelH / videoH);
+  const w = videoW * scale, h = videoH * scale;
+  const width = box.w * w * crop.zoom;
+  const height = box.h * h * crop.zoom;
+  const centerX = panelW / 2 + crop.x - (box.x + box.w / 2 - 0.5) * w * crop.zoom;
+  const centerY = panelH / 2 + crop.y + (box.y + box.h / 2 - 0.5) * h * crop.zoom;
+  return { left: centerX - width / 2, top: centerY - height / 2, width, height };
+}

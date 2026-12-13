@@ -46,7 +46,7 @@ interface Props {
   onPrevious: (() => void) | null;
   onNext: (() => void) | null;
   stepAverages: readonly StepAverage[];
-  /** Reconstruct this solve from its video (3×3 with a scramble; needs the local cpTimer model service). */
+  /** Reconstruct this solve locally from its video (3×3 with a scramble). */
   onReconstruct?: (() => void) | null;
   /** What reconstruction is doing for this solve right now, if anything. */
   reconstructNote?: string | null;
@@ -148,6 +148,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 /** One solve: time, penalty, scramble and its preview, date, inspection and comment. */
 export function SolveDialog(props: Props) {
+  const startReconstruction = () => props.onReconstruct?.();
   const {
     solve,
     number,
@@ -399,9 +400,12 @@ export function SolveDialog(props: Props) {
                 <button type="button" className="ghost" onClick={() => setSetupId(solve.id)} disabled={props.reconstructBusy}>
                   {solve.cuberPov || solve.povTransform ? 'Adjust Cuber POV' : 'Set Cuber POV'}
                 </button>
-                {props.onReconstruct && <button type="button" className="ghost" onClick={() => (solve.cuberPov || solve.povTransform) ? props.onReconstruct?.() : setSetupId(solve.id)} disabled={props.reconstructBusy}>
-                  {solve.reconstruction?.source === 'video' ? 'Reconstruct again from video' : 'Reconstruct from video'}
+                {props.onReconstruct && <button type="button" className="ghost" onClick={() => (solve.cuberPov || solve.povTransform) ? startReconstruction() : setSetupId(solve.id)} disabled={props.reconstructBusy}>
+                  {props.reconstructNote?.startsWith("Couldn't reconstruct:") ? 'Retry reconstruction' : solve.reconstruction?.source === 'video' ? 'Reconstruct again from video' : 'Reconstruct from video'}
                 </button>}
+                {props.onReconstruct && <>
+                  <span className="muted">Runs on this device with WebGPU. Verified model weights are cached on this device after their first direct download from the original public source; the recording stays here.</span>
+                </>}
                 {props.reconstructNote && <span className="muted">{props.reconstructNote}</span>}
               </div>
             )}
@@ -414,7 +418,7 @@ export function SolveDialog(props: Props) {
                 onSave={async (q, run) => {
                   if (!(await db.solves.update(solve.id, { cuberPov: q }))) throw new Error('Solve no longer exists');
                   setSetupId(undefined);
-                  if (run) props.onReconstruct?.();
+                  if (run) startReconstruction();
                 }} />
             ) : reconstructed ? (
               <SolveAnalysis key={solve.id} solve={reconstructed} averages={stepAverages} appearance={cube} video={video} />

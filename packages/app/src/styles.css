@@ -2703,7 +2703,15 @@ html[data-style='terminal'] .drill-side {
   white-space: nowrap;
 }
 
-.camera-viewport { overflow: hidden; min-height: 0; background: #000; }
+.camera-viewport { position: relative; overflow: hidden; min-height: 0; background: #000; }
+.camera-follow-overlay {
+  position: absolute;
+  z-index: 1;
+  border: 2px solid var(--accent);
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px #0008, inset 0 0 0 1px #fff5;
+  pointer-events: none;
+}
 .camera-live {
   display: block;
   width: 100%;
@@ -2727,8 +2735,13 @@ html[data-style='terminal'] .drill-side {
   font-size: 13px;
 }
 
+.camera-off h2,
 .camera-off p {
   margin: 0;
+}
+
+.camera-off h2 {
+  font-size: 17px;
 }
 
 .camera-bar {

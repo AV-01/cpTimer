@@ -82,6 +82,78 @@
       ]
     },
     {
+      "name": "@protobufjs/aspromise",
+      "version": "1.1.2",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-aspromise-1.1.2-a67b34a24a.txt"
+      ]
+    },
+    {
+      "name": "@protobufjs/base64",
+      "version": "1.1.2",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-aspromise-1.1.2-a67b34a24a.txt"
+      ]
+    },
+    {
+      "name": "@protobufjs/codegen",
+      "version": "2.0.5",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-aspromise-1.1.2-a67b34a24a.txt"
+      ]
+    },
+    {
+      "name": "@protobufjs/eventemitter",
+      "version": "1.1.1",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-aspromise-1.1.2-a67b34a24a.txt"
+      ]
+    },
+    {
+      "name": "@protobufjs/fetch",
+      "version": "1.1.1",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-aspromise-1.1.2-a67b34a24a.txt"
+      ]
+    },
+    {
+      "name": "@protobufjs/float",
+      "version": "1.0.2",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-aspromise-1.1.2-a67b34a24a.txt"
+      ]
+    },
+    {
+      "name": "@protobufjs/path",
+      "version": "1.1.2",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-aspromise-1.1.2-a67b34a24a.txt"
+      ]
+    },
+    {
+      "name": "@protobufjs/pool",
+      "version": "1.1.0",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-aspromise-1.1.2-a67b34a24a.txt"
+      ]
+    },
+    {
+      "name": "@protobufjs/utf8",
+      "version": "1.1.2",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-aspromise-1.1.2-a67b34a24a.txt"
+      ]
+    },
+    {
       "name": "@tweenjs/tween.js",
       "version": "23.1.3",
       "license": "MIT",
@@ -100,6 +172,14 @@
     {
       "name": "@types/dom-webcodecs",
       "version": "0.1.13",
+      "license": "MIT",
+      "licenseFiles": [
+        "licenses/types-dom-mediacapture-transform-0.1.12-c2cfccb812.txt"
+      ]
+    },
+    {
+      "name": "@types/node",
+      "version": "26.6.4",
       "license": "MIT",
       "licenseFiles": [
         "licenses/types-dom-mediacapture-transform-0.1.12-c2cfccb812.txt"
@@ -273,12 +353,26 @@
       ]
     },
     {
+      "name": "flatbuffers",
+      "version": "25.9.23",
+      "license": "Apache-2.0",
+      "licenseFiles": [
+        "licenses/flatbuffers-25.9.23-cfc7749b96.txt"
+      ]
+    },
+    {
       "name": "get-caller-file",
       "version": "2.0.5",
       "license": "ISC",
       "licenseFiles": [
         "licenses/get-caller-file-2.0.5-902dbb4154.txt"
       ]
+    },
+    {
+      "name": "guid-typescript",
+      "version": "1.0.9",
+      "license": "ISC",
+      "licenseFiles": []
     },
     {
       "name": "is-fullwidth-code-point",
@@ -297,6 +391,14 @@
       ]
     },
     {
+      "name": "long",
+      "version": "5.3.2",
+      "license": "Apache-2.0",
+      "licenseFiles": [
+        "licenses/flatbuffers-25.9.23-cfc7749b96.txt"
+      ]
+    },
+    {
       "name": "mediabunny",
       "version": "1.66.5",
       "license": "MPL-2.0",
@@ -311,6 +413,18 @@
       "licenseFiles": [
         "licenses/meshoptimizer-0.18.1-063805e3b8.txt"
       ]
+    },
+    {
+      "name": "onnxruntime-common",
+      "version": "1.23.2",
+      "license": "MIT",
+      "licenseFiles": []
+    },
+    {
+      "name": "onnxruntime-web",
+      "version": "1.23.2",
+      "license": "MIT",
+      "licenseFiles": []
     },
     {
       "name": "p-limit",
@@ -345,6 +459,14 @@
       ]
     },
     {
+      "name": "platform",
+      "version": "1.3.6",
+      "license": "MIT",
+      "licenseFiles": [
+        "licenses/platform-1.3.6-4a161ebed4.txt"
+      ]
+    },
+    {
       "name": "pngjs",
       "version": "5.0.0",
       "license": "MIT",
@@ -358,6 +480,14 @@
       "license": "MIT",
       "licenseFiles": [
         "licenses/tagged-tag-1.0.0-5c932d8825.txt"
+      ]
+    },
+    {
+      "name": "protobufjs",
+      "version": "7.6.6",
+      "license": "BSD-3-Clause",
+      "licenseFiles": [
+        "licenses/protobufjs-7.6.6-49d6a1c9a6.txt"
       ]
     },
     {
@@ -472,6 +602,14 @@
       "licenseFiles": [
         "licenses/type-fest-5.10.0-a2010f3434.txt",
         "licenses/tagged-tag-1.0.0-5c932d8825.txt"
+      ]
+    },
+    {
+      "name": "undici-types",
+      "version": "8.9.0",
+      "license": "MIT",
+      "licenseFiles": [
+        "licenses/undici-types-8.9.0-a6db8096b2.txt"
       ]
     },
     {

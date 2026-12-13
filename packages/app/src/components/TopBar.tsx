@@ -75,14 +75,6 @@ interface Props {
   onEditLayout: () => void;
 }
 
-/**
- * The bar across the top, laid out like csTimer: in the top-left corner, as
- * wide as the sidebar below it, csTimer's block of square buttons with the logo
- * across the middle (a single row of icons on phones or without a sidebar):
- * the app's settings above the logo, the other pages below it, and the logo
- * itself back home. Then, centred over the scramble, what you are timing, in
- * csTimer's order: scramble type, puzzle, session, cube.
- */
 export function TopBar({
 
   event,
@@ -187,9 +179,6 @@ export function TopBar({
           <ActionButton icon="layout" label="Edit layout" pressed={layoutEditing} onClick={onEditLayout} />
         )}
         <ActionButton icon="palette" label="Appearance" onClick={onAppearance} />
-        <a className="icon-button action-button" href="/third-party-notices.html" target="_blank" rel="noopener noreferrer" aria-label="Third-party notices" title="Third-party notices">
-          <Icon name="info" />
-        </a>
         <ActionButton icon="settings" label="Settings" shortcut="Mod+," onClick={onSettings} />
       </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
@@ -224,3 +213,5 @@ function ActionButton({
     </button>
   );
 }
+
+export type View = "timer" | "trainer" | "insights" | "store";

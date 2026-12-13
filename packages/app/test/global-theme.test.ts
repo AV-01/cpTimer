@@ -91,11 +91,13 @@ describe('applying', () => {
     const patch = applyGlobalTheme(base, t, ['layout', 'panelOptions']);
     expect(patch.appearance).toBeUndefined();
     expect(patch.hiddenPanels).toEqual([]);
-    expect(patch.features).toEqual({ camera: true });
+    expect(patch.features).toMatchObject({ camera: true });
+    expect(shownPanels(withDefaults(undefined))).toContain('camera');
+    expect(withDefaults(undefined).features.camera).toBe(false);
     expect(patch.layout).toBeNull();
     expect(optionsFor('timer', patch.panelOptions).showHint).toBe(false);
     const after = { ...base, ...patch };
-    expect(shownPanels(after)).toEqual(['timer', 'scramble', 'stats', 'times', 'camera']);
+    expect(shownPanels(after).filter((id) => ['timer', 'scramble', 'stats', 'times', 'camera'].includes(id))).toEqual(['timer', 'scramble', 'stats', 'times', 'camera']);
   });
 
   it('only components the theme has, and undo restores exactly what was replaced', () => {

@@ -18,7 +18,7 @@ import { DEFAULT_SOUNDS, normaliseSounds, type SoundSettings } from '../sound/so
 /** What the clock shows while it runs; 'tenths' is csTimer's default (updates every 0.1 s). */
 export type RunningDisplay = 'full' | 'tenths' | 'seconds' | 'label' | 'hidden';
 export type PreviewMode = '3D' | '2D';
-export type InputMode = 'timer' | 'typing';
+export type InputMode = 'timer' | 'typing' | 'virtual' | 'smartcube';
 
 export interface Settings {
   /** Remembered video export options; normalised independently of the appearance. */
@@ -41,9 +41,11 @@ export interface Settings {
   cameraId: string | null;
   /** Reusable camera-to-eyes rotation, tied to the actual video input. */
   povCalibration?: { deviceId: string; transform: Orientation; savedAt: number };
-  /** Check the scramble with the local cpTimer model service before 3×3 solves. */
+  /** Per-camera POV profiles. The singular field above is retained for older settings and backups. */
+  povCalibrations?: Record<string, { deviceId: string; transform: Orientation; savedAt: number }>;
+  /** Check the scramble with browser-side WebGPU vision before 3×3 solves. */
   scrambleCheck?: boolean;
-  /** Reconstruct filmed 3×3 solves (every move) after they finish (needs the local cpTimer model service). */
+  /** Reconstruct filmed 3×3 solves (every move) after they finish with browser-side WebGPU vision. */
   videoReconstruct?: boolean;
   /**
    * How the solver holds the cube to start (colour on top, colour in front), for reconstructions; default
@@ -103,9 +105,9 @@ export const DEFAULT_SETTINGS: Settings = {
 export const withDefaults = (stored: Partial<Settings> | undefined): Settings => foldTimerScale({
   ...DEFAULT_SETTINGS,
   ...stored,
-  // The MVP keeps timed and typed entry. Retired virtual/smart-cube modes reset safely.
-  inputMode: stored?.inputMode === 'typing' ? 'typing' : 'timer',
-  features: { camera: stored?.features?.camera === true },
+  // Preserve every supported input mode when restoring saved settings.
+  inputMode: stored?.inputMode === 'typing' || stored?.inputMode === 'virtual' || stored?.inputMode === 'smartcube' ? stored.inputMode : 'timer',
+  features: { ...DEFAULT_FEATURES, ...stored?.features, camera: stored?.features?.camera === true },
   appearance: { ...DEFAULT_APPEARANCE, ...stored?.appearance },
   profile: {
     name: typeof stored?.profile?.name === 'string' && stored.profile.name.trim() ? stored.profile.name : DEFAULT_SETTINGS.profile.name,

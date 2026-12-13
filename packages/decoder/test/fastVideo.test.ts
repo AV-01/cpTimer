@@ -17,8 +17,10 @@ it('reports failure safely for empty, windowed-out and unreadable inputs', () =>
   for (const [obs, range] of [[[], {}], [[reading(0, scrambled)], { startMs: 1000 }], [[unreadable], {}]] as const) {
     const opts = { ...options, ...range, alternatives: 3 };
     const result = decodeFastVideo([...obs], 'R', opts);
-    expect(result).toEqual(decodeRealVideo([...obs], 'R', opts));
-    expect(result).toMatchObject({ moves: [], states: [], solved: false, alternatives: [], log: ['no usable sticker observations'] });
+    const standard = decodeRealVideo([...obs], 'R', opts);
+    expect(result).toEqual({ ...standard, log: [...standard.log, 'both fast-footage passes failed to end solved'] });
+    expect(result).toMatchObject({ moves: [], states: [], solved: false, alternatives: [] });
+    expect(result.log).toContain('no usable sticker observations');
   }
 });
 
