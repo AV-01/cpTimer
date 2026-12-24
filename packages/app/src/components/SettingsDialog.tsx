@@ -18,6 +18,7 @@ import { CubeAppearanceEditor } from './CubeAppearanceEditor.js';
 import { WallpaperEditor } from './WallpaperEditor.js';
 import { normaliseWallpaper } from '../wallpaper/model.js';
 import { diagnoseWebGpu } from '../camera/webgpu-diagnostics.js';
+import { downloadVisionJournal } from '../camera/reconstruction-journal.js';
 import { CubesPanel } from './CubesPanel.js';
 import { LubesPanel } from './LubesPanel.js';
 import './SettingsDialog.css';
@@ -480,6 +481,9 @@ export function SettingsDialog({ open, tab, onTab, onClose, settings, onChange, 
                  </button>
                </Row>
                {gpuReport && <pre className="webgpu-diagnostics" role="status">{gpuReport}</pre>}
+               {gpuReport && <Row label="Reconstruction diagnostics" hint="Save the last reconstruction journal, observation summary and decoder attempts as JSON.">
+                 <button type="button" onClick={() => downloadVisionJournal()}>Download diagnostics</button>
+               </Row>}
                <Row label="Camera panel" hint="These are also available by right-clicking the Camera panel and choosing Configure.">
                  {panelForm('camera')}
                </Row>

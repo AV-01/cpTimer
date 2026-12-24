@@ -11,7 +11,7 @@ import type { OrientationColour } from '../data/settings.js';
 import type { DecodeReply, DecodeRequest } from './decode.worker.js';
 import { FINISH_GRACE_MS, finishPenaltyPatch } from './finish-penalty.js';
 import { cameraBoxTrack } from '../share/follow.js';
-import { writeVisionJournal } from './reconstruction-journal.js';
+import { summarizeObservations, writeVisionJournal, type ReconstructionDiagnostics } from './reconstruction-journal.js';
 
 /** Colour to the fixed face it is the centre of (U white, F green, R red, D yellow, L orange, B blue). */
 const FACE_OF: Record<OrientationColour, string> = { white: 'U', yellow: 'D', green: 'F', blue: 'B', red: 'R', orange: 'L' };
@@ -21,9 +21,9 @@ export type ReconstructStatus =
   | { stage: 'reading'; solveId: string; fraction: number; queued: number; backend?: 'webgpu' | 'wasm'; backendError?: string }
   | { stage: 'downloading'; solveId: string; modelName: string; fraction: number; attempt: number; queued: number }
   | { stage: 'loading-models'; solveId: string; modelName: string; fraction: number; queued: number }
-  | { stage: 'decoding'; solveId: string; queued: number; backend?: 'webgpu' | 'wasm'; backendError?: string }
+  | { stage: 'decoding'; solveId: string; queued: number; backend?: 'webgpu' | 'wasm'; backendError?: string; thorough?: boolean }
   | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; durationMs?: number; backend?: 'webgpu' | 'wasm'; backendError?: string }
-  | { stage: 'failed'; solveId: string; reason: string; durationMs?: number };
+  | { stage: 'failed'; solveId: string; reason: string; durationMs?: number; diagnosticsSaved?: boolean };
 
 interface Job { solveId: string; scramble: string }
 
@@ -82,6 +82,11 @@ export function useVideoReconstruct(): VideoReconstruct {
       persist();
       const queued = queue.current.length;
       const startedAt = performance.now();
+      let backend: 'webgpu' | 'wasm' | undefined;
+      let backendError: string | undefined;
+      let readMs: number | undefined;
+      let decodeMs: number | undefined;
+      let diagnostics: ReconstructionDiagnostics | undefined;
       try {
         const video = await db.videos.get(job.solveId);
         if (!video) throw new Error('no video saved for this solve');
@@ -104,8 +109,6 @@ export function useVideoReconstruct(): VideoReconstruct {
             ? { stage: 'downloading', solveId: job.solveId, modelName, fraction, attempt, queued }
             : { stage: 'loading-models', solveId: job.solveId, modelName, fraction, queued });
         };
-        let backend: 'webgpu' | 'wasm' | undefined;
-        let backendError: string | undefined;
         const setBackend = (value: 'webgpu' | 'wasm', error?: string) => {
           backend = value;
           backendError = error;
@@ -130,9 +133,10 @@ export function useVideoReconstruct(): VideoReconstruct {
           onProgress,
           setBackend,
         );
-        const readMs = Math.round(performance.now() - readStartedAt);
+        readMs = Math.round(performance.now() - readStartedAt);
+        diagnostics = { observations: summarizeObservations(observations), decodeAttempts: [] };
         console.info('Browser reconstruction: fitted frames', observations.filter((o) => o.cubeFound).length, 'of', observations.length);
-        writeVisionJournal({ stage: 'decoding', solveId: job.solveId, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}) });
+        writeVisionJournal({ stage: 'decoding', solveId: job.solveId, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}), diagnostics });
         setStatus({ stage: 'decoding', solveId: job.solveId, queued, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
         // The solver's own last-layer algorithms (from the alg sheet) are tried before the reference ones.
         const ownAlgs = (await db.algSheet.toArray()).map((e) => e.alg?.trim() ?? '').filter(Boolean);
@@ -140,8 +144,22 @@ export function useVideoReconstruct(): VideoReconstruct {
         const orient = (await loadSettings()).solvingOrientation;
         const orientation = orient && { top: FACE_OF[orient.top], front: FACE_OF[orient.front] };
         const decodeStartedAt = performance.now();
-        const reply = await decodeInWorker({ observations, scramble: job.scramble, startMs, stopMs, ownAlgs, orientation, preset: 'fast', cuberPov, povTransform: povTransform ?? undefined });
-        const decodeMs = Math.round(performance.now() - decodeStartedAt);
+        let reply = await decodeInWorker({ observations, scramble: job.scramble, startMs, stopMs, ownAlgs, orientation, preset: 'fast', cuberPov, povTransform: povTransform ?? undefined });
+        if (reply.ok) diagnostics.decodeAttempts.push(reply.diagnostics);
+        else diagnostics.error = reply.error;
+        decodeMs = Math.round(performance.now() - decodeStartedAt);
+        if (reply.ok && !reply.solved) {
+          // The fast pass is tuned for clean phone footage. A miss is retried with the
+          // slower standard decoder, which estimates colour confusion and fits whole
+          // last-layer algorithms instead of trusting every hidden sticker.
+          setStatus({ stage: 'decoding', solveId: job.solveId, queued, thorough: true, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
+          writeVisionJournal({ stage: 'decoding', solveId: job.solveId, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}), diagnostics });
+          const thorough = await decodeInWorker({ observations, scramble: job.scramble, startMs, stopMs, ownAlgs, orientation, preset: 'standard', cuberPov, povTransform: povTransform ?? undefined });
+          if (thorough.ok) diagnostics.decodeAttempts.push(thorough.diagnostics);
+          else diagnostics.error = thorough.error;
+          decodeMs = Math.round(performance.now() - decodeStartedAt);
+          if (thorough.ok && thorough.solved) reply = thorough;
+        }
         if (!reply.ok) throw new Error(reply.error);
         if (!reply.solved) throw new Error('The reconstruction did not replay to a solved cube. No result was saved.');
         const confidence = reply.solved ? 0.9 : 0.6;
@@ -159,14 +177,14 @@ export function useVideoReconstruct(): VideoReconstruct {
           return patch.videoPenalty?.applied ?? null;
         });
         const durationMs = Math.round(performance.now() - startedAt);
-        writeVisionJournal({ stage: 'done', solveId: job.solveId, moves: moves.length, durationMs, readMs, decodeMs, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}) });
+        writeVisionJournal({ stage: 'done', solveId: job.solveId, moves: moves.length, durationMs, readMs, decodeMs, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}), diagnostics });
         setStatus({ stage: 'done', solveId: job.solveId, moves: moves.length, solved: reply.solved, finishPenalty, durationMs, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
       } catch (err) {
         console.error('reconstruct', job.solveId, err);
         const reason = err instanceof Error ? err.message : String(err);
         const durationMs = Math.round(performance.now() - startedAt);
-        writeVisionJournal({ stage: 'failed', solveId: job.solveId, reason, durationMs });
-        setStatus({ stage: 'failed', solveId: job.solveId, reason, durationMs });
+        writeVisionJournal({ stage: 'failed', solveId: job.solveId, reason, durationMs, ...(readMs !== undefined ? { readMs } : {}), ...(decodeMs !== undefined ? { decodeMs } : {}), ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}), ...(diagnostics ? { diagnostics } : {}) });
+        setStatus({ stage: 'failed', solveId: job.solveId, reason, durationMs, ...(diagnostics ? { diagnosticsSaved: true } : {}) });
       }
       current.current = null;
       persist();
@@ -215,14 +233,14 @@ export function reconstructNote(s: ReconstructStatus): string | null {
     case 'reading': return `Reading video${backendTag(s, true)}${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`;
     case 'downloading': return `Downloading ${s.modelName} (${s.attempt}/3)…${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : ''}`;
     case 'loading-models': return `Loading verified ${s.modelName}…`;
-    case 'decoding': return `Working out the moves…${backendTag(s, true)}`;
+    case 'decoding': return `Working out the moves${s.thorough ? ' (thorough pass)' : ''}…${backendTag(s, true)}`;
     case 'done': {
       const tag = backendTag(s, true) + elapsedText(s.durationMs);
       return s.finishPenalty
         ? `Done: ${s.moves} moves${tag}. ${s.finishPenalty} from the camera finish check.`
         : s.solved ? `Done: ${s.moves} moves${tag}.` : `Done: ${s.moves} moves${tag}, but they don't end solved.`;
     }
-    case 'failed': return `Couldn't reconstruct: ${s.reason}${elapsedText(s.durationMs)}`;
+    case 'failed': return `Couldn't reconstruct: ${s.reason}${elapsedText(s.durationMs)}${s.diagnosticsSaved ? ' Diagnostics are saved in Settings → Vision → Test WebGPU.' : ''}`;
     default: return null;
   }
 }

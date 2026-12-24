@@ -143,6 +143,37 @@ export async function diagnoseWebGpu(): Promise<string> {
       `version=${last.version}`,
     ].filter(Boolean).join(', ');
     lines.push(`Last reconstruction journal (${new Date(last.at).toISOString()}): ${details}`);
+    const diagnostics = last.diagnostics;
+    const observations = diagnostics?.observations;
+    if (observations) {
+      const sides = Object.entries(observations.sideFrames).map(([side, count]) => `${side}:${count}`).join(' ');
+      lines.push(`Vision observations: frames=${observations.frames}, cubeFound=${observations.cubeFound}, withStickers=${observations.withStickers}, twoSides=${observations.framesWithTwoSides}, threeSides=${observations.framesWithThreeSides}, midTurn=${observations.midTurn}, motion=${observations.motion}, posed=${observations.posed}, stickerReadings=${observations.stickerReadings}, meanConfidence=${observations.meanConfidence ?? 'n/a'}, firstMs=${observations.firstMs ?? 'n/a'}, lastMs=${observations.lastMs ?? 'n/a'}, lastCubeFoundMs=${observations.lastCubeFoundMs ?? 'n/a'}`);
+      lines.push(`Vision side frames: ${sides}`);
+      if (observations.samples.length) {
+        lines.push('Vision samples (colour grids U/R/F/D/L/B, . = hidden):');
+        for (const sample of observations.samples) {
+          const reads = sample.sides.map((side) => `${side.side}=${side.colours}@${side.view}`).join(' ');
+          lines.push(`  t=${sample.tMs}ms found=${sample.cubeFound} midTurn=${sample.midTurn} ${reads || '(no sides)'}`);
+        }
+      }
+    }
+    for (const [index, attempt] of (diagnostics?.decodeAttempts ?? []).entries()) {
+      lines.push(`Decode attempt ${index + 1}: preset=${attempt.preset}, solved=${attempt.solved}, replaySolved=${attempt.replaySolved}, endStateSolved=${attempt.endStateSolved}, decodedMoves=${attempt.decodedMoves}, timelineMoves=${attempt.timelineMoves}, rotations=${attempt.rotations}, score=${attempt.score ?? 'n/a'}, lastLayer=${attempt.lastLayer ?? 'none'}, frames=${attempt.frames}, log=${attempt.log.join(' | ') || '(empty)'}`);
+    }
+    if (diagnostics?.error) lines.push(`Decoder error: ${diagnostics.error}`);
+    if (last.stage === 'failed' && diagnostics) {
+      const hints: string[] = [];
+      if (!observations || observations.frames === 0) hints.push('no frames were read');
+      else {
+        if (observations.cubeFound < observations.frames * 0.5) hints.push(`cube found in only ${observations.cubeFound}/${observations.frames} frames`);
+        if (observations.stickerReadings === 0) hints.push('no readable stickers');
+        if (observations.lastCubeFoundMs !== null && observations.lastMs !== null && observations.lastMs - observations.lastCubeFoundMs > 1200) hints.push('cube was lost before the timer stop');
+      }
+      const finalAttempt = diagnostics.decodeAttempts.at(-1);
+      if (finalAttempt && !finalAttempt.solved) hints.push(`decoder found no path ending solved (tried ${diagnostics.decodeAttempts.map((a) => a.preset).join(' then ')})`);
+      else if (finalAttempt?.solved && !finalAttempt.replaySolved) hints.push('decoder solved, but its camera timeline did not replay to solved');
+      if (hints.length) lines.push(`Likely cause: ${hints.join('; ')}`);
+    }
   }
   return lines.join('\n');
 }

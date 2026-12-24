@@ -22,6 +22,7 @@ import { DEFAULT_APPEARANCE_CUBE, type CubeAppearance } from '../cube/appearance
 import { ScramblePreview } from './ScramblePreview.js';
 import { SolveAnalysis } from './SolveAnalysis.js';
 import { CuberPovSetup } from './CuberPovSetup.js';
+import { downloadVisionJournal, lastVisionJournal } from '../camera/reconstruction-journal.js';
 import { CENTRE_COLOUR, combine, gripOf, poseAt } from '../cube3d/pov.js';
 import { pairColourTags } from './pair-colours.js';
 import './SolveDialog.css';
@@ -407,6 +408,9 @@ export function SolveDialog(props: Props) {
                   <span className="muted">Runs on this device. WebGPU is used when available; otherwise reconstruction falls back to slower CPU WASM. Verified model weights are cached on this device after their first direct download from the original public source; the recording stays here.</span>
                 </>}
                 {props.reconstructNote && <span className="muted">{props.reconstructNote}</span>}
+                {props.reconstructNote?.startsWith("Couldn't reconstruct:") && lastVisionJournal()?.solveId === solve.id && (
+                  <button type="button" className="ghost" onClick={() => downloadVisionJournal()}>Download diagnostics</button>
+                )}
               </div>
             )}
             {event === '333' && video && solve.scramble && !settingPov && (

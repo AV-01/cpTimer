@@ -21,7 +21,23 @@ export interface DecodeRequest {
   povTransform?: Orientation;
 }
 
-export type DecodeReply = { ok: true; moves: { move: import('@cube/contracts').Move; tMs: number; rotation: boolean }[]; solved: boolean; cameraPoses: PoseSample[]; finish: Penalty | null } | { ok: false; error: string };
+export type DecodeReply =
+  | { ok: true; moves: { move: import('@cube/contracts').Move; tMs: number; rotation: boolean }[]; solved: boolean; cameraPoses: PoseSample[]; finish: Penalty | null; diagnostics: DecodeAttemptDiagnostics }
+  | { ok: false; error: string };
+
+export interface DecodeAttemptDiagnostics {
+  preset: 'fast' | 'standard';
+  solved: boolean;
+  replaySolved: boolean;
+  endStateSolved: boolean;
+  decodedMoves: number;
+  timelineMoves: number;
+  rotations: number;
+  score: number | null;
+  lastLayer: string | null;
+  frames: number;
+  log: string[];
+}
 
 export function replayMovesSolve(scramble: string, moves: readonly Move[]): boolean {
   try { return isSolved(applyMoves(scrambledFacelets(scramble), moves)); }
@@ -63,7 +79,22 @@ export function decodeVideoRequest({ observations, scramble, startMs, stopMs, ow
     });
     const beforeFinish = out.moves.filter((m) => m.tMs < stopMs - 300).length;
     const finish = classifyFinish(observations, stopMs, out.states.slice(beforeFinish));
-    return { ok: true, moves, cameraPoses, solved: out.solved && replayMovesSolve(scramble, moves.map((m) => m.move)), finish };
+    const replaySolved = replayMovesSolve(scramble, moves.map((m) => m.move));
+    const endState = out.states.at(-1);
+    const diagnostics: DecodeAttemptDiagnostics = {
+      preset,
+      solved: out.solved,
+      replaySolved,
+      endStateSolved: endState ? isSolved(endState) : false,
+      decodedMoves: out.moves.length,
+      timelineMoves: moves.length,
+      rotations: moves.filter((m) => m.rotation).length,
+      score: Number.isFinite(out.score) ? out.score : null,
+      lastLayer: out.lastLayer ? `${out.lastLayer.oll} / ${out.lastLayer.pll}` : null,
+      frames: searchFrames.length,
+      log: out.log.slice(-24),
+    };
+    return { ok: true, moves, cameraPoses, solved: out.solved && replaySolved, finish, diagnostics };
   } catch (err) {
     return { ok: false, error: String(err) };
   }

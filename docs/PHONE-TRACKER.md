@@ -64,7 +64,7 @@ The fork now:
   'RGBA'})` is unsupported (Safari before WebKit's RGB `copyTo` conversion,
   which reports `layout size is invalid` because decoded frames have multiple
   YUV planes).
-- Shows the app version (`v1.1.4`) in the top bar and Settings › About.
+- Shows the app version (`v1.1.7`) in the top bar and Settings › About.
 - Adds **Settings › Vision › Test WebGPU**, which reports whether the page and
   a Web Worker can obtain a WebGPU adapter, plus secure-context and
   standalone/PWA mode. The reconstruction status also includes the adapter
@@ -83,6 +83,17 @@ The fork now:
   creation, and records every reconstruction stage to `localStorage` so a
   crashed Safari tab can report the last reached stage in
   **Settings › Vision › Test WebGPU** after reopening.
+- Reports timing, backend and a compact observation summary for failed
+  reconstructions too: frame count, cube-found count, visible side counts,
+  sticker confidence, mid-turn/motion counts, five sampled colour grids, and
+  each decoder attempt's preset, solved/replay status, move count, score and
+  log. The failure dialog offers **Download diagnostics** (JSON), also
+  available in Settings › Vision.
+- If the fast decoder misses, retries automatically with the standard decoder
+  (colour-confusion estimation and whole last-layer algorithm fitting) before
+  reporting failure. The status shows `Working out the moves (thorough pass)…`.
+- v1.1.6+ records the oriented canvas preview (`canvas.captureStream(30)`),
+  avoiding iOS MediaRecorder rotation metadata mismatches.
 
 After pulling a new build on iPhone, close/reopen the PWA or reload twice so
 the service worker picks up the new hashed JS and the new ORT runtime.
