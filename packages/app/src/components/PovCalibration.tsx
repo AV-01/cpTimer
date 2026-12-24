@@ -81,7 +81,8 @@ export function PovCalibration({ liveStream: stream, cameraId, cameraError, scra
       setStage('align');
     } catch (err) {
       if (!abort.signal.aborted) {
-        setError(err instanceof TypeError ? 'Browser camera vision could not start. Check WebGPU support and try again.' : String(err instanceof Error ? err.message : err));
+        const detail = err instanceof Error ? err.message : String(err);
+        setError(`Browser camera vision could not start: ${detail}. Calibration is optional — cancel and still reconstruct with the default orientation (white up, green toward you).`);
         setStage('ready');
       }
     } finally { pending.current = null; }
