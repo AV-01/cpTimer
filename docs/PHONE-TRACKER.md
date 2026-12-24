@@ -64,11 +64,25 @@ The fork now:
   'RGBA'})` is unsupported (Safari before WebKit's RGB `copyTo` conversion,
   which reports `layout size is invalid` because decoded frames have multiple
   YUV planes).
-- Shows the app version (`v1.1.3`) in the top bar and Settings › About.
+- Shows the app version (`v1.1.4`) in the top bar and Settings › About.
 - Adds **Settings › Vision › Test WebGPU**, which reports whether the page and
   a Web Worker can obtain a WebGPU adapter, plus secure-context and
   standalone/PWA mode. The reconstruction status also includes the adapter
   failure reason when CPU WASM is used.
+- Runs model inference, frame preprocessing and temporal tracking in a
+  dedicated Web Worker instead of the page's main thread, matching the upstream
+  Magic Stew architecture. On iOS Safari, ORT WebGPU creates hundreds of
+  `GPUBindGroup` objects per inference and WebKit frees them only at GC; keeping
+  inference in a worker avoids the page process accumulating them alongside
+  video decoding and DOM work.
+- Warms both sessions with a zero-input inference before reading the solve,
+  compiles shaders and settles steady-state GPU buffers before the first frame.
+  Session options disable ConstantFolding so WebAssembly memory is not inflated
+  by copied initializers, and use `simple` buffer caching for static shapes.
+- Drops the retained in-memory copy of downloaded model bytes after session
+  creation, and records every reconstruction stage to `localStorage` so a
+  crashed Safari tab can report the last reached stage in
+  **Settings › Vision › Test WebGPU** after reopening.
 
 After pulling a new build on iPhone, close/reopen the PWA or reload twice so
 the service worker picks up the new hashed JS and the new ORT runtime.

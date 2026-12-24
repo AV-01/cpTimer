@@ -22,7 +22,6 @@ export interface StockModel {
 export type ModelDownloadProgress = (fraction: number, attempt: number, source: 'network' | 'cache') => void;
 const MAX_ATTEMPTS = 3;
 const MODEL_CACHE = 'cptimer-verified-models-v1';
-const memoryModels = new Map<string, Uint8Array>();
 const inFlightModels = new Map<string, Promise<Uint8Array>>();
 
 function cacheRequest(sha256: string): Request | null {
@@ -51,7 +50,7 @@ async function storeModel(model: StockModel, data: Uint8Array): Promise<void> {
   if (!request) return;
   try {
     const cache = await caches.open(MODEL_CACHE);
-    await cache.put(request, new Response(data.slice().buffer as ArrayBuffer, {
+    await cache.put(request, new Response(data.buffer as ArrayBuffer, {
       headers: { 'Content-Type': 'application/octet-stream' },
     }));
   } catch { /* Quota, private mode, or disabled storage must not block reconstruction. */ }
@@ -68,33 +67,25 @@ export async function downloadVerifiedModel(
 ): Promise<Uint8Array> {
   if (typeof location === 'undefined') return downloadFromUpstream(model, onProgress);
   const cacheKey = `${location.origin}:${model.sha256}`;
-  const memory = memoryModels.get(cacheKey);
-  if (memory) {
-    onProgress(1, 1, 'cache');
-    return memory.slice();
-  }
-
   const persisted = await cachedModel(model);
   if (persisted) {
-    memoryModels.set(cacheKey, persisted);
     onProgress(1, 1, 'cache');
-    return persisted.slice();
+    return persisted;
   }
 
   const existing = inFlightModels.get(cacheKey);
   if (existing) {
     const data = await existing;
     onProgress(1, 1, 'cache');
-    return data.slice();
+    return data;
   }
 
   const download = downloadFromUpstream(model, onProgress);
   inFlightModels.set(cacheKey, download);
   try {
     const data = await download;
-    memoryModels.set(cacheKey, data);
     await storeModel(model, data);
-    return data.slice();
+    return data;
   } finally {
     inFlightModels.delete(cacheKey);
   }

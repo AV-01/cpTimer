@@ -11,6 +11,7 @@ import type { OrientationColour } from '../data/settings.js';
 import type { DecodeReply, DecodeRequest } from './decode.worker.js';
 import { FINISH_GRACE_MS, finishPenaltyPatch } from './finish-penalty.js';
 import { cameraBoxTrack } from '../share/follow.js';
+import { writeVisionJournal } from './reconstruction-journal.js';
 
 /** Colour to the fixed face it is the centre of (U white, F green, R red, D yellow, L orange, B blue). */
 const FACE_OF: Record<OrientationColour, string> = { white: 'U', yellow: 'D', green: 'F', blue: 'B', red: 'R', orange: 'L' };
@@ -85,9 +86,19 @@ export function useVideoReconstruct(): VideoReconstruct {
         if (!video) throw new Error('no video saved for this solve');
         const { startMs, stopMs } = video.markers;
         setStatus({ stage: 'reading', solveId: job.solveId, fraction: 0, queued });
+        writeVisionJournal({ stage: 'start', solveId: job.solveId });
         const { observeBrowserVideo } = await import('./browser-model-observe.js');
+        let lastModelName = '';
+        let lastModelPercent = -100;
+        let lastModelSource = '';
+        let lastProgressJournalAt = 0;
         const onModelProgress = (modelName: string, fraction: number, attempt: number, source: 'network' | 'cache') => {
           if (!alive.current) return;
+          const percent = Math.round(fraction * 100);
+          if (modelName !== lastModelName || source !== lastModelSource || percent >= lastModelPercent + 10 || percent === 100) {
+            lastModelName = modelName; lastModelSource = source; lastModelPercent = percent;
+            writeVisionJournal({ stage: 'model', solveId: job.solveId, modelName, fraction: percent, attempt, source });
+          }
           setStatus(source === 'network'
             ? { stage: 'downloading', solveId: job.solveId, modelName, fraction, attempt, queued }
             : { stage: 'loading-models', solveId: job.solveId, modelName, fraction, queued });
@@ -97,9 +108,18 @@ export function useVideoReconstruct(): VideoReconstruct {
         const setBackend = (value: 'webgpu' | 'wasm', error?: string) => {
           backend = value;
           backendError = error;
+          writeVisionJournal({ stage: 'backend', solveId: job.solveId, backend: value, ...(error ? { webgpuError: error } : {}) });
           setStatus((s) => s.stage === 'reading' || s.stage === 'decoding' ? { ...s, backend: value, ...(error ? { backendError: error } : {}) } : s);
         };
-        const onProgress = (fraction: number) => alive.current && setStatus({ stage: 'reading', solveId: job.solveId, fraction, queued, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
+        const onProgress = (fraction: number) => {
+          if (!alive.current) return;
+          const now = Date.now();
+          if (now - lastProgressJournalAt >= 1000 || fraction >= 1) {
+            lastProgressJournalAt = now;
+            writeVisionJournal({ stage: 'reading', solveId: job.solveId, fraction: Math.round(fraction * 100), ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}) });
+          }
+          setStatus({ stage: 'reading', solveId: job.solveId, fraction, queued, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
+        };
         const observations = await observeBrowserVideo(
           video.blob,
           Math.max(0, startMs - 350),
@@ -109,6 +129,7 @@ export function useVideoReconstruct(): VideoReconstruct {
           setBackend,
         );
         console.info('Browser reconstruction: fitted frames', observations.filter((o) => o.cubeFound).length, 'of', observations.length);
+        writeVisionJournal({ stage: 'decoding', solveId: job.solveId, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}) });
         setStatus({ stage: 'decoding', solveId: job.solveId, queued, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
         // The solver's own last-layer algorithms (from the alg sheet) are tried before the reference ones.
         const ownAlgs = (await db.algSheet.toArray()).map((e) => e.alg?.trim() ?? '').filter(Boolean);
@@ -132,10 +153,13 @@ export function useVideoReconstruct(): VideoReconstruct {
           await db.solves.update(job.solveId, { reconstruction: { source: 'video', moves }, cameraPoses: reply.cameraPoses, cameraTrack: cameraBoxTrack(observations), ...patch });
           return patch.videoPenalty?.applied ?? null;
         });
+        writeVisionJournal({ stage: 'done', solveId: job.solveId, moves: moves.length, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}) });
         setStatus({ stage: 'done', solveId: job.solveId, moves: moves.length, solved: reply.solved, finishPenalty, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
       } catch (err) {
         console.error('reconstruct', job.solveId, err);
-        setStatus({ stage: 'failed', solveId: job.solveId, reason: err instanceof Error ? err.message : String(err) });
+        const reason = err instanceof Error ? err.message : String(err);
+        writeVisionJournal({ stage: 'failed', solveId: job.solveId, reason });
+        setStatus({ stage: 'failed', solveId: job.solveId, reason });
       }
       current.current = null;
       persist();

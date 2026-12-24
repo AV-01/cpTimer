@@ -1,4 +1,5 @@
 import { APP_VERSION } from '../version.js';
+import { lastVisionJournal } from './reconstruction-journal.js';
 
 export interface AdapterAttempt {
   adapter: GPUAdapter | null;
@@ -9,6 +10,7 @@ export interface AdapterAttempt {
 function standaloneMode(): boolean {
   const nav = navigator as Navigator & { standalone?: boolean };
   if (nav.standalone) return true;
+  if (typeof matchMedia !== 'function') return false;
   try {
     return matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: minimal-ui)').matches;
   } catch {
@@ -126,5 +128,18 @@ export async function diagnoseWebGpu(): Promise<string> {
     }
   }
   lines.push(await workerAdapterProbe());
+  const last = lastVisionJournal();
+  if (last) {
+    const details = [
+      `stage=${last.stage}`,
+      last.stage === 'model' || last.stage === 'start' ? `model=${last.modelName ?? '?'} ${last.fraction ?? 0}%` : '',
+      last.backend ? `backend=${last.backend}` : '',
+      last.webgpuError ? `webgpuError=${last.webgpuError}` : '',
+      last.moves !== undefined ? `moves=${last.moves}` : '',
+      last.reason ? `reason=${last.reason}` : '',
+      `version=${last.version}`,
+    ].filter(Boolean).join(', ');
+    lines.push(`Last reconstruction journal (${new Date(last.at).toISOString()}): ${details}`);
+  }
   return lines.join('\n');
 }
