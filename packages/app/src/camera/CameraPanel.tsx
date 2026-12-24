@@ -35,8 +35,11 @@ function reconstructLine(s: ReconstructStatus): string | null {
     case 'downloading': return `Reconstructing last solve: downloading ${s.modelName} (${s.attempt}/3)${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}${more(s.queued)}`;
     case 'loading-models': return `Reconstructing last solve: loading verified ${s.modelName}…${more(s.queued)}`;
     case 'decoding': return `Reconstructing last solve: working out the moves…${more(s.queued)}`;
-    case 'done': return s.solved ? `Reconstructed: ${s.moves} moves. Open the solve to see them.` : `Reconstructed ${s.moves} moves, but they don't end solved: check the solve.`;
-    case 'failed': return `Couldn't reconstruct: ${s.reason}`;
+    case 'done': {
+      const took = s.durationMs === undefined ? '' : ` in ${(s.durationMs / 1000).toFixed(1)}s`;
+      return s.solved ? `Reconstructed: ${s.moves} moves${took}. Open the solve to see them.` : `Reconstructed ${s.moves} moves${took}, but they don't end solved: check the solve.`;
+    }
+    case 'failed': return `Couldn't reconstruct: ${s.reason}${s.durationMs === undefined ? '' : ` (${(s.durationMs / 1000).toFixed(1)}s)`}`;
   }
 }
 

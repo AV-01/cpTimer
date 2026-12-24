@@ -137,6 +137,9 @@ export async function diagnoseWebGpu(): Promise<string> {
       last.webgpuError ? `webgpuError=${last.webgpuError}` : '',
       last.moves !== undefined ? `moves=${last.moves}` : '',
       last.reason ? `reason=${last.reason}` : '',
+      last.durationMs !== undefined ? `durationMs=${last.durationMs}` : '',
+      last.readMs !== undefined ? `readMs=${last.readMs}` : '',
+      last.decodeMs !== undefined ? `decodeMs=${last.decodeMs}` : '',
       `version=${last.version}`,
     ].filter(Boolean).join(', ');
     lines.push(`Last reconstruction journal (${new Date(last.at).toISOString()}): ${details}`);

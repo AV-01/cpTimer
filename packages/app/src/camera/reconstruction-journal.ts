@@ -14,6 +14,9 @@ export interface ReconstructionJournalEntry {
   webgpuError?: string;
   moves?: number;
   reason?: string;
+  durationMs?: number;
+  readMs?: number;
+  decodeMs?: number;
 }
 
 const KEY = 'cptimer:vision:last-run';

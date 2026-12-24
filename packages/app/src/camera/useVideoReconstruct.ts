@@ -22,8 +22,8 @@ export type ReconstructStatus =
   | { stage: 'downloading'; solveId: string; modelName: string; fraction: number; attempt: number; queued: number }
   | { stage: 'loading-models'; solveId: string; modelName: string; fraction: number; queued: number }
   | { stage: 'decoding'; solveId: string; queued: number; backend?: 'webgpu' | 'wasm'; backendError?: string }
-  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; backend?: 'webgpu' | 'wasm'; backendError?: string }
-  | { stage: 'failed'; solveId: string; reason: string };
+  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; durationMs?: number; backend?: 'webgpu' | 'wasm'; backendError?: string }
+  | { stage: 'failed'; solveId: string; reason: string; durationMs?: number };
 
 interface Job { solveId: string; scramble: string }
 
@@ -81,6 +81,7 @@ export function useVideoReconstruct(): VideoReconstruct {
       current.current = job;
       persist();
       const queued = queue.current.length;
+      const startedAt = performance.now();
       try {
         const video = await db.videos.get(job.solveId);
         if (!video) throw new Error('no video saved for this solve');
@@ -120,6 +121,7 @@ export function useVideoReconstruct(): VideoReconstruct {
           }
           setStatus({ stage: 'reading', solveId: job.solveId, fraction, queued, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
         };
+        const readStartedAt = performance.now();
         const observations = await observeBrowserVideo(
           video.blob,
           Math.max(0, startMs - 350),
@@ -128,6 +130,7 @@ export function useVideoReconstruct(): VideoReconstruct {
           onProgress,
           setBackend,
         );
+        const readMs = Math.round(performance.now() - readStartedAt);
         console.info('Browser reconstruction: fitted frames', observations.filter((o) => o.cubeFound).length, 'of', observations.length);
         writeVisionJournal({ stage: 'decoding', solveId: job.solveId, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}) });
         setStatus({ stage: 'decoding', solveId: job.solveId, queued, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
@@ -136,7 +139,9 @@ export function useVideoReconstruct(): VideoReconstruct {
         const { cuberPov, povTransform } = (await db.solves.get(job.solveId)) ?? {};
         const orient = (await loadSettings()).solvingOrientation;
         const orientation = orient && { top: FACE_OF[orient.top], front: FACE_OF[orient.front] };
+        const decodeStartedAt = performance.now();
         const reply = await decodeInWorker({ observations, scramble: job.scramble, startMs, stopMs, ownAlgs, orientation, preset: 'fast', cuberPov, povTransform: povTransform ?? undefined });
+        const decodeMs = Math.round(performance.now() - decodeStartedAt);
         if (!reply.ok) throw new Error(reply.error);
         if (!reply.solved) throw new Error('The reconstruction did not replay to a solved cube. No result was saved.');
         const confidence = reply.solved ? 0.9 : 0.6;
@@ -153,13 +158,15 @@ export function useVideoReconstruct(): VideoReconstruct {
           await db.solves.update(job.solveId, { reconstruction: { source: 'video', moves }, cameraPoses: reply.cameraPoses, cameraTrack: cameraBoxTrack(observations), ...patch });
           return patch.videoPenalty?.applied ?? null;
         });
-        writeVisionJournal({ stage: 'done', solveId: job.solveId, moves: moves.length, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}) });
-        setStatus({ stage: 'done', solveId: job.solveId, moves: moves.length, solved: reply.solved, finishPenalty, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
+        const durationMs = Math.round(performance.now() - startedAt);
+        writeVisionJournal({ stage: 'done', solveId: job.solveId, moves: moves.length, durationMs, readMs, decodeMs, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}) });
+        setStatus({ stage: 'done', solveId: job.solveId, moves: moves.length, solved: reply.solved, finishPenalty, durationMs, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
       } catch (err) {
         console.error('reconstruct', job.solveId, err);
         const reason = err instanceof Error ? err.message : String(err);
-        writeVisionJournal({ stage: 'failed', solveId: job.solveId, reason });
-        setStatus({ stage: 'failed', solveId: job.solveId, reason });
+        const durationMs = Math.round(performance.now() - startedAt);
+        writeVisionJournal({ stage: 'failed', solveId: job.solveId, reason, durationMs });
+        setStatus({ stage: 'failed', solveId: job.solveId, reason, durationMs });
       }
       current.current = null;
       persist();
@@ -200,6 +207,8 @@ const backendTag = (s: { backend?: 'webgpu' | 'wasm'; backendError?: string }, v
   return '';
 };
 
+const elapsedText = (ms: number | undefined) => ms === undefined ? '' : ` (${(ms / 1000).toFixed(1)}s)`;
+
 /** Short text on how this solve's reconstruction is going or went. */
 export function reconstructNote(s: ReconstructStatus): string | null {
   switch (s.stage) {
@@ -208,12 +217,12 @@ export function reconstructNote(s: ReconstructStatus): string | null {
     case 'loading-models': return `Loading verified ${s.modelName}…`;
     case 'decoding': return `Working out the moves…${backendTag(s, true)}`;
     case 'done': {
-      const tag = backendTag(s, true);
+      const tag = backendTag(s, true) + elapsedText(s.durationMs);
       return s.finishPenalty
         ? `Done: ${s.moves} moves${tag}. ${s.finishPenalty} from the camera finish check.`
         : s.solved ? `Done: ${s.moves} moves${tag}.` : `Done: ${s.moves} moves${tag}, but they don't end solved.`;
     }
-    case 'failed': return `Couldn't reconstruct: ${s.reason}`;
+    case 'failed': return `Couldn't reconstruct: ${s.reason}${elapsedText(s.durationMs)}`;
     default: return null;
   }
 }
