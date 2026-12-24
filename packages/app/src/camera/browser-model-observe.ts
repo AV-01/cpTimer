@@ -6,17 +6,10 @@ import { readCubeBoxes, readPoseOutput } from '../../../vision/src/model-tensors
 import { letterboxRgba, paddedCropLetterboxRgba } from '../../../vision/src/model-image.js';
 import { MovingTarget } from '../../../vision/src/model-target.js';
 import { downloadStockModels } from './model-download.js';
+import { requestWebGpuAdapter } from './webgpu-diagnostics.js';
 
 type BrowserModelBackend = 'webgpu' | 'wasm';
 type BrowserOrt = typeof OrtModule;
-
-async function requestWebGpuAdapter() {
-  try {
-    return (await navigator.gpu?.requestAdapter()) ?? null;
-  } catch {
-    return null;
-  }
-}
 
 async function loadOrtRuntime(backend: BrowserModelBackend): Promise<BrowserOrt> {
   // Keep the JS loader paired with its matching WASM binaries. Bundling its
@@ -53,7 +46,7 @@ export async function loadBrowserModelSessions(
 ) {
   const [boxBytes,poseBytes]=await downloadStockModels(progress);
   let webgpuError: unknown;
-  const adapter = await requestWebGpuAdapter();
+  const { adapter, error: adapterError } = await requestWebGpuAdapter();
   if (adapter) {
     try {
       const ort = await loadOrtRuntime('webgpu');
@@ -65,6 +58,9 @@ export async function loadBrowserModelSessions(
       webgpuError = error;
       console.warn('Browser reconstruction: WebGPU setup failed; falling back to CPU WASM.', error);
     }
+  } else if (adapterError) {
+    webgpuError = new Error(adapterError);
+    console.warn('Browser reconstruction: WebGPU adapter unavailable; falling back to CPU WASM.', adapterError);
   }
   try {
     const ort = await loadOrtRuntime('wasm');

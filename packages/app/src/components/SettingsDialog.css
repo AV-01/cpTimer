@@ -1,4 +1,16 @@
 /* Settings dialog. Surface styles (soft / glass / terminal) are handled at the bottom. */
+.webgpu-diagnostics {
+  margin: 8px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 8px);
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 .modal.settings-dialog {
   /* Wide, like csTimer's options window: room for a two-column panel editor and long option lists. */

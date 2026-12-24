@@ -64,7 +64,11 @@ The fork now:
   'RGBA'})` is unsupported (Safari before WebKit's RGB `copyTo` conversion,
   which reports `layout size is invalid` because decoded frames have multiple
   YUV planes).
-- Shows the app version (`v1.1.2`) in the top bar and Settings › About.
+- Shows the app version (`v1.1.3`) in the top bar and Settings › About.
+- Adds **Settings › Vision › Test WebGPU**, which reports whether the page and
+  a Web Worker can obtain a WebGPU adapter, plus secure-context and
+  standalone/PWA mode. The reconstruction status also includes the adapter
+  failure reason when CPU WASM is used.
 
 After pulling a new build on iPhone, close/reopen the PWA or reload twice so
 the service worker picks up the new hashed JS and the new ORT runtime.

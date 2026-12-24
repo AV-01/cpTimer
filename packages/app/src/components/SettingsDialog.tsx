@@ -17,6 +17,7 @@ import { Select } from './Select.js';
 import { CubeAppearanceEditor } from './CubeAppearanceEditor.js';
 import { WallpaperEditor } from './WallpaperEditor.js';
 import { normaliseWallpaper } from '../wallpaper/model.js';
+import { diagnoseWebGpu } from '../camera/webgpu-diagnostics.js';
 import { CubesPanel } from './CubesPanel.js';
 import { LubesPanel } from './LubesPanel.js';
 import './SettingsDialog.css';
@@ -98,6 +99,8 @@ export function SettingsDialog({ open, tab, onTab, onClose, settings, onChange, 
   const [cubesKey, setCubesKey] = useState(0);
   // Visible confirmation that an export ran (the browser's own download UI can be easy to miss).
   const [exported, setExported] = useState<string | null>(null);
+  const [gpuReport, setGpuReport] = useState<string | null>(null);
+  const [gpuChecking, setGpuChecking] = useState(false);
   useEffect(() => {
     if (!exported) return;
     const t = setTimeout(() => setExported(null), 2500);
@@ -461,9 +464,25 @@ export function SettingsDialog({ open, tab, onTab, onClose, settings, onChange, 
               <p className="muted tab-intro">
                 Video reconstruction, live scramble checking and POV calibration run in this browser. WebGPU is used when available; video reconstruction falls back to CPU WASM when it is not (slower). Pinned model checkpoints download directly from their source when needed, are cached on this device after verification, and camera frames and solve footage stay here.
               </p>
-              <Row label="Camera panel" hint="These are also available by right-clicking the Camera panel and choosing Configure.">
-                {panelForm('camera')}
-              </Row>
+               <Row label="WebGPU diagnostics" hint="Check whether this page and its workers can obtain a WebGPU adapter.">
+                 <button
+                   type="button"
+                   disabled={gpuChecking}
+                   onClick={async () => {
+                     setGpuChecking(true);
+                     setGpuReport(null);
+                     try { setGpuReport(await diagnoseWebGpu()); }
+                     catch (error) { setGpuReport(`WebGPU diagnostic failed: ${error instanceof Error ? error.message : String(error)}`); }
+                     finally { setGpuChecking(false); }
+                   }}
+                 >
+                   {gpuChecking ? 'Testing…' : 'Test WebGPU'}
+                 </button>
+               </Row>
+               {gpuReport && <pre className="webgpu-diagnostics" role="status">{gpuReport}</pre>}
+               <Row label="Camera panel" hint="These are also available by right-clicking the Camera panel and choosing Configure.">
+                 {panelForm('camera')}
+               </Row>
               <Row label="Top colour" hint="Fallback before a starting Cuber POV is set. Video may infer a different top from the cross.">
                 <Choice
                   label="Top colour"
