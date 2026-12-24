@@ -46,14 +46,16 @@ a 30-second search limit, worker-pool scheduling, and offline PWA caching. Like
 cpTimer it keeps footage on-device and downloads the model weights once.
 
 Try Magic Stew on the phone if cpTimer's reconstruction latency is too high. It
-is still labeled early beta, and it is not yet verified end-to-end on the test
-iPhone. On this Linux/AMD integrated-GPU test machine, Magic Stew's default GPU
-preprocessing shader and video preview triggered the amdgpu driver's hard
-recovery/reset. With CPU preprocessing in a local test build, a 12.4 s clip
-processed all 371 frames at roughly 11–16 detection FPS, but a synthetic
-mid-solve tail produced only a partial reconstruction (no progress for 20 s)
-rather than a verified solved result. The public site is configured for GPU
-preprocessing, which could not be validated on this AMD driver.
+is still labeled early beta, and the live camera timer path has not been
+independently measured on an iPhone. A local build was verified end-to-end on
+the same public `gtD1s` solve sped up 2x (23.3 s, 698 frames): it reached
+**Full reconstruction** in ~72 s total on this AMD integrated-GPU Linux machine
+(~10.5–11 detection FPS, 81 moves, 3.58 average TPS), and the final rendered
+cube was solved. That was verified with both GPU and CPU preprocessing using
+the GL compositor. With Chromium's Vulkan compositor, video preview triggered
+this machine's amdgpu hard recovery/reset before reconstruction; the GL
+compositor avoids that Linux driver issue. iPhone Safari uses Metal, so the
+Apple GPU path remains promising but unmeasured.
 
 ## Desktop timer with phone camera
 
