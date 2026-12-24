@@ -25,7 +25,8 @@ offline on that origin. Footage never leaves the device.
    `cube-bbox-640.onnx` (~11 MB) and `cube-pose-256.onnx` (~85 MB), verifies
    their SHA-256 digests, and caches them. The app shell and both local ONNX
    Runtime WebGPU and WASM files are cached by the service worker, so a
-   subsequent reload works offline.
+   subsequent reload works offline. The status line always shows which backend
+   ran: `Reading video (WebGPU)` or `Reading video (CPU WASM)`.
 4. On the timer, tap **Turn camera on** and allow camera access. In Settings →
    Vision, keep **Reconstruct filmed solves** enabled. Set the solving
    orientation if you do not hold the cube with yellow on top and blue toward

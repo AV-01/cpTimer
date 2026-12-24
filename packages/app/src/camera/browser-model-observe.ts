@@ -40,6 +40,7 @@ async function openSessions(
   const box = await ort.InferenceSession.create(boxBytes!, {executionProviders:[provider]});
   try {
     const pose = await ort.InferenceSession.create(poseBytes!, {executionProviders:[provider]});
+    console.info(`Browser reconstruction: using ${provider === 'webgpu' ? 'WebGPU' : 'CPU WASM'} backend.`);
     return {ort,box,pose,backend:provider,release:async()=>{try{await pose.release();}finally{await box.release();}}};
   } catch(error) {
     await box.release();
@@ -63,7 +64,6 @@ export async function loadBrowserModelSessions(
   }
   try {
     const ort = await loadOrtRuntime('wasm');
-    console.info('Browser reconstruction: WebGPU unavailable; using slower CPU WASM backend.');
     return await openSessions(ort, 'wasm', boxBytes!, poseBytes!);
   } catch(error) {
     if (webgpuError) {
@@ -87,10 +87,12 @@ export async function observeBrowserVideo(
   blob: Blob, startMs: number, stopMs: number,
   progress: (modelName: string, fraction: number, attempt: number, source: 'network' | 'cache') => void,
   videoProgress: (fraction: number) => void,
+  onBackend?: (backend: BrowserModelBackend) => void,
 ): Promise<FrameObservation[]> {
   if (![startMs,stopMs].every(Number.isFinite) || startMs<0 || stopMs<=startMs) throw new Error('Invalid solve video time range.');
   const models=await loadBrowserModelSessions(progress);
   const {ort,box,pose,backend}=models;
+  onBackend?.(backend);
   const sampleIntervalMs = backend === 'wasm' ? CPU_SAMPLE_INTERVAL_MS : WEBGPU_SAMPLE_INTERVAL_MS;
   let input: Input | undefined;
   try {

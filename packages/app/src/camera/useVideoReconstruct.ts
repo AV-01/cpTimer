@@ -17,11 +17,11 @@ const FACE_OF: Record<OrientationColour, string> = { white: 'U', yellow: 'D', gr
 
 export type ReconstructStatus =
   | { stage: 'idle' }
-  | { stage: 'reading'; solveId: string; fraction: number; queued: number }
+  | { stage: 'reading'; solveId: string; fraction: number; queued: number; backend?: 'webgpu' | 'wasm' }
   | { stage: 'downloading'; solveId: string; modelName: string; fraction: number; attempt: number; queued: number }
   | { stage: 'loading-models'; solveId: string; modelName: string; fraction: number; queued: number }
-  | { stage: 'decoding'; solveId: string; queued: number }
-  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null }
+  | { stage: 'decoding'; solveId: string; queued: number; backend?: 'webgpu' | 'wasm' }
+  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; backend?: 'webgpu' | 'wasm' }
   | { stage: 'failed'; solveId: string; reason: string };
 
 interface Job { solveId: string; scramble: string }
@@ -92,16 +92,22 @@ export function useVideoReconstruct(): VideoReconstruct {
             ? { stage: 'downloading', solveId: job.solveId, modelName, fraction, attempt, queued }
             : { stage: 'loading-models', solveId: job.solveId, modelName, fraction, queued });
         };
-        const onProgress = (fraction: number) => alive.current && setStatus({ stage: 'reading', solveId: job.solveId, fraction, queued });
+        let backend: 'webgpu' | 'wasm' | undefined;
+        const setBackend = (value: 'webgpu' | 'wasm') => {
+          backend = value;
+          setStatus((s) => s.stage === 'reading' || s.stage === 'decoding' ? { ...s, backend: value } : s);
+        };
+        const onProgress = (fraction: number) => alive.current && setStatus({ stage: 'reading', solveId: job.solveId, fraction, queued, ...(backend ? { backend } : {}) });
         const observations = await observeBrowserVideo(
           video.blob,
           Math.max(0, startMs - 350),
           Math.min(video.markers.durationMs, stopMs + FINISH_GRACE_MS),
           onModelProgress,
           onProgress,
+          setBackend,
         );
         console.info('Browser reconstruction: fitted frames', observations.filter((o) => o.cubeFound).length, 'of', observations.length);
-        setStatus({ stage: 'decoding', solveId: job.solveId, queued });
+        setStatus({ stage: 'decoding', solveId: job.solveId, queued, ...(backend ? { backend } : {}) });
         // The solver's own last-layer algorithms (from the alg sheet) are tried before the reference ones.
         const ownAlgs = (await db.algSheet.toArray()).map((e) => e.alg?.trim() ?? '').filter(Boolean);
         const { cuberPov, povTransform } = (await db.solves.get(job.solveId)) ?? {};
@@ -124,7 +130,7 @@ export function useVideoReconstruct(): VideoReconstruct {
           await db.solves.update(job.solveId, { reconstruction: { source: 'video', moves }, cameraPoses: reply.cameraPoses, cameraTrack: cameraBoxTrack(observations), ...patch });
           return patch.videoPenalty?.applied ?? null;
         });
-        setStatus({ stage: 'done', solveId: job.solveId, moves: moves.length, solved: reply.solved, finishPenalty });
+        setStatus({ stage: 'done', solveId: job.solveId, moves: moves.length, solved: reply.solved, finishPenalty, ...(backend ? { backend } : {}) });
       } catch (err) {
         console.error('reconstruct', job.solveId, err);
         setStatus({ stage: 'failed', solveId: job.solveId, reason: err instanceof Error ? err.message : String(err) });
@@ -165,13 +171,16 @@ export function useVideoReconstruct(): VideoReconstruct {
 /** Short text on how this solve's reconstruction is going or went. */
 export function reconstructNote(s: ReconstructStatus): string | null {
   switch (s.stage) {
-    case 'reading': return `Reading video${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`;
+    case 'reading': return `Reading video${s.backend === 'wasm' ? ' (CPU WASM)' : s.backend === 'webgpu' ? ' (WebGPU)' : ''}${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`;
     case 'downloading': return `Downloading ${s.modelName} (${s.attempt}/3)…${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : ''}`;
     case 'loading-models': return `Loading verified ${s.modelName}…`;
-    case 'decoding': return 'Working out the moves…';
-    case 'done': return s.finishPenalty
-      ? `Done: ${s.moves} moves. ${s.finishPenalty} from the camera finish check.`
-      : s.solved ? `Done: ${s.moves} moves.` : `Done: ${s.moves} moves, but they don't end solved.`;
+    case 'decoding': return `Working out the moves…${s.backend === 'wasm' ? ' (CPU WASM)' : s.backend === 'webgpu' ? ' (WebGPU)' : ''}`;
+    case 'done': {
+      const tag = s.backend === 'webgpu' ? ' (WebGPU)' : s.backend === 'wasm' ? ' (CPU WASM)' : '';
+      return s.finishPenalty
+        ? `Done: ${s.moves} moves${tag}. ${s.finishPenalty} from the camera finish check.`
+        : s.solved ? `Done: ${s.moves} moves${tag}.` : `Done: ${s.moves} moves${tag}, but they don't end solved.`;
+    }
     case 'failed': return `Couldn't reconstruct: ${s.reason}`;
     default: return null;
   }
