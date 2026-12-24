@@ -41,9 +41,10 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,svg,woff2,wasm,txt,json}'],
-          globIgnores: ['**/ort-*.wasm'],
-          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+          // Include the local ORT WebGPU runtime as well as the app shell so
+          // reconstruction can run after a reload with no network connection.
+          globPatterns: ['**/*.{js,mjs,css,html,svg,woff2,wasm,txt,json}'],
+          maximumFileSizeToCacheInBytes: 32 * 1024 * 1024,
         },
       }),
     ],

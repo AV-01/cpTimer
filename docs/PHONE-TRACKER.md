@@ -1,0 +1,67 @@
+# Phone reconstruction quickstart
+
+cpTimer runs the 3×3 reconstruction locally in the browser. The two pinned ONNX
+models download once from their original public GitHub URLs and are stored in
+the browser's Cache Storage; after that, solves and reconstruction can run
+offline on that origin. Footage never leaves the device.
+
+## Use it on an iPhone
+
+1. Serve the built app over HTTPS. A temporary quick tunnel works for a demo
+   (the URL changes when the tunnel restarts; use a stable HTTPS deployment for
+   long-term PWA caching):
+   ```sh
+   npm ci
+   npm run build
+   python3 -m http.server 5181 --bind 127.0.0.1 --directory packages/app/dist
+   cloudflared tunnel --url http://127.0.0.1:5181
+   ```
+2. Open the HTTPS URL in Safari. On iOS, Safari 26 or newer with WebGPU is
+   required for local reconstruction. Add to Home Screen if you want it to feel
+   like an installed app.
+3. Keep the page online for the first reconstruction. It downloads
+   `cube-bbox-640.onnx` (~11 MB) and `cube-pose-256.onnx` (~85 MB), verifies
+   their SHA-256 digests, and caches them. The app shell and local ONNX Runtime
+   WebGPU files are cached by the service worker, so a subsequent reload works
+   offline.
+4. On the timer, tap **Turn camera on** and allow camera access. In Settings →
+   Vision, keep **Reconstruct filmed solves** enabled. Set the solving
+   orientation if you do not hold the cube with yellow on top and blue toward
+   you (the default fallback).
+5. Apply the displayed scramble (white top / green front reference), start the
+   timer, and solve normally with the cube in frame. The timer records the clip
+   and queues reconstruction automatically when the solve finishes. In the
+   solve dialog, **Reconstruct from video** runs it manually; **Set Cuber POV**
+   lets you match the starting orientation when the fallback is not enough.
+6. The completed solve shows the reconstructed move list and CFOP timing
+   breakdown. Everything is stored in this browser's IndexedDB.
+
+## Desktop timer with phone camera
+
+The camera panel also has **Use phone camera**: set `CPTIMER_PHONE_ORIGIN` to an
+HTTPS origin reachable by the phone before building/starting (for example a
+Cloudflare tunnel URL), open cpTimer on localhost, and scan the QR code. The
+phone supplies its rear camera over WebRTC; the timer and reconstruction remain
+on the laptop. This needs the matching HTTPS origin and network for signaling.
+
+## Accuracy and performance notes
+
+- The decoder is a legal cube-state beam search over 24 whole-cube orientations,
+  not a free-running move classifier. It uses the exact starting scramble and
+  verifies that the reconstructed sequence replays to solved before saving.
+- This fork samples video at up to 30 observations per second and skips frames
+  outside the solve window. On the 48.36 s, 120 fps public demo (`gtD1s`) this
+  preserved the same 77 fixed-frame moves after algebraic simplification; the
+  raw timeline also included cancelling regrip/face-turn noise.
+- Local WebGPU speed is hardware- and browser-dependent. On the AMD integrated
+  GPU Linux test machine, a 48 s 120 fps clip took several minutes to fit and
+  decode at 30 fps sampling. A typical 10–20 s solve recorded by cpTimer is
+  much shorter; performance on an iPhone 15 is not measured here.
+- The model's accuracy depends on cube visibility, lighting, framing, and a
+  correct starting orientation. Hidden stickers are inferred through the cube
+  constraints; a long fully hidden interval can still produce an abstention or
+  an incorrect pass. Review the result rather than treating a solved replay as
+  proof that every move matched physical reality.
+- `SAMPLE_INTERVAL_MS` in `packages/app/src/camera/browser-model-observe.ts`
+  controls the observation rate. Lowering it speeds up processing; raising it
+  back to full frame rate costs more compute.

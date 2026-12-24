@@ -28,6 +28,13 @@ export async function loadBrowserModelSessions(
   }
 }
 
+/**
+ * Human turns and useful settled poses are well below 30 observations a
+ * second. Sampling a 60/120 fps clip at 30 fps cuts vision and decoder work
+ * without changing the solve window or its timestamps.
+ */
+const SAMPLE_INTERVAL_MS = 1000 / 30;
+
 export async function observeBrowserVideo(
   blob: Blob, startMs: number, stopMs: number,
   progress: (modelName: string, fraction: number, attempt: number, source: 'network' | 'cache') => void,
@@ -48,7 +55,7 @@ export async function observeBrowserVideo(
       const det=new OffscreenCanvas(640,640);
       const raw = new OffscreenCanvas(1,1);
       const display = new OffscreenCanvas(1,1);
-      let frame=0;
+      let observedFrame = 0, lastSampledAt = -Infinity;
       let detected = 0, pointCount = 0, landmarkCount = 0, peakBox = 0, peakPose = 0;
       async function run<T>(model:typeof pose, pixels:Uint8ClampedArray, edge:number, decode:(data:Float32Array,dims:readonly number[])=>T){
         const size=edge*edge, channels=new Float32Array(3*size);
@@ -63,24 +70,32 @@ export async function observeBrowserVideo(
           } finally { for(const output of Object.values(outputs))output.dispose(); }
         } finally { tensor.dispose(); }
       }
-      for await(const sample of sink.samples(pts0)){
-        const tMs=Math.max(0,(sample.timestamp-pts0)*1000),frameIndex=frame++;
+      // Decode only the requested solve window. Samples outside it must not pay
+      // for model inference (a phone recording can contain a long inspection).
+      for await(const sample of sink.samples(pts0 + Math.max(0, startMs) / 1000)){
+        const tMs=Math.max(0,(sample.timestamp-pts0)*1000);
+        if (tMs < startMs - 0.5) { sample.close(); continue; }
+        if (tMs > stopMs + 0.5) { sample.close(); break; }
+        if (tMs - lastSampledAt < SAMPLE_INTERVAL_MS) { sample.close(); continue; }
+        lastSampledAt = tMs;
+        const frameIndex=observedFrame++;
         let image: {width:number;height:number;data:Uint8ClampedArray};
+        let bytes: Uint8ClampedArray<ArrayBuffer>;
         try {
           const {width, height} = sample.visibleRect;
           if (width < 16 || height < 16 || width * height > 3840 * 2160) throw new Error('Unsupported decoded video size.');
-          if (raw.width !== width || raw.height !== height) { raw.width = width; raw.height = height; }
           const videoFrame = sample.toVideoFrame();
           try {
-            const bytes = new Uint8ClampedArray(width * height * 4);
+            bytes = new Uint8ClampedArray(width * height * 4);
             await videoFrame.copyTo(bytes, {format:'RGBA', layout:[{offset:0,stride:width*4}]});
-            raw.getContext('2d',{willReadFrequently:true})!.putImageData(new ImageData(bytes,width,height),0,0);
             image = {width,height,data:bytes};
             if (frameIndex === 0) console.info('Browser reconstruction: decoded pixel', Array.from(bytes.slice(bytes.length >>> 1,(bytes.length >>> 1)+12)));
           } finally { videoFrame.close(); }
           if (!sample.rotation && !sample.flip && width === sample.displayWidth && height === sample.displayHeight) {
             // Keep the exact VideoFrame RGBA bytes for deterministic model resampling.
           } else {
+            if (raw.width !== width || raw.height !== height) { raw.width = width; raw.height = height; }
+            raw.getContext('2d',{willReadFrequently:true})!.putImageData(new ImageData(bytes,width,height),0,0);
             if (display.width !== sample.displayWidth || display.height !== sample.displayHeight) {
               display.width = sample.displayWidth; display.height = sample.displayHeight;
             }
