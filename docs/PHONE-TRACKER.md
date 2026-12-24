@@ -133,6 +133,14 @@ on the laptop. This needs the matching HTTPS origin and network for signaling.
   verified the reconstructed moves to solved; expect CPU fallback to be much
   slower than WebGPU on a full solve. Performance on an iPhone 15 is not
   measured here.
+- The v1.1.4 Web Worker + ROI-reuse build was regression-checked on the same
+  public solve sped up 2x (24.2 s, ~700 sampled frames) on the AMD integrated
+  GPU: WebGPU reading took ~123 s and move decoding ~40 s, producing the same
+  **105 moves (WebGPU)** as the main-thread build. A no-WebGPU Chromium run
+  completed a 1.5 s tail on CPU WASM (`Done: 6 moves`). The Safari worker path
+  itself has not been measured on physical iPhone hardware here; the crash
+  journal in Settings › Vision › Test WebGPU exists to identify the exact stage
+  if a device tab still reloads.
 - The model's accuracy depends on cube visibility, lighting, framing, and a
   correct starting orientation. Hidden stickers are inferred through the cube
   constraints; a long fully hidden interval can still produce an abstention or
