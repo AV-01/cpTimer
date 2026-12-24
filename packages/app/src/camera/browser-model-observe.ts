@@ -10,11 +10,11 @@ import { downloadStockModels } from './model-download.js';
 type BrowserModelBackend = 'webgpu' | 'wasm';
 type BrowserOrt = typeof OrtModule;
 
-async function hasWebGpu(): Promise<boolean> {
+async function requestWebGpuAdapter() {
   try {
-    return !!(await navigator.gpu?.requestAdapter());
+    return (await navigator.gpu?.requestAdapter()) ?? null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -53,9 +53,13 @@ export async function loadBrowserModelSessions(
 ) {
   const [boxBytes,poseBytes]=await downloadStockModels(progress);
   let webgpuError: unknown;
-  if (await hasWebGpu()) {
+  const adapter = await requestWebGpuAdapter();
+  if (adapter) {
     try {
       const ort = await loadOrtRuntime('webgpu');
+      // Reuse the adapter we already obtained. Safari may reject ORT's own
+      // second requestAdapter call and silently force a slow WASM fallback.
+      ort.env.webgpu.adapter = adapter;
       return await openSessions(ort, 'webgpu', boxBytes!, poseBytes!);
     } catch(error) {
       webgpuError = error;
@@ -64,7 +68,10 @@ export async function loadBrowserModelSessions(
   }
   try {
     const ort = await loadOrtRuntime('wasm');
-    return await openSessions(ort, 'wasm', boxBytes!, poseBytes!);
+    const sessions = await openSessions(ort, 'wasm', boxBytes!, poseBytes!);
+    return webgpuError
+      ? { ...sessions, webgpuError: webgpuError instanceof Error ? webgpuError.message : String(webgpuError) }
+      : sessions;
   } catch(error) {
     if (webgpuError) {
       const webgpuMessage = webgpuError instanceof Error ? webgpuError.message : String(webgpuError);
@@ -87,12 +94,12 @@ export async function observeBrowserVideo(
   blob: Blob, startMs: number, stopMs: number,
   progress: (modelName: string, fraction: number, attempt: number, source: 'network' | 'cache') => void,
   videoProgress: (fraction: number) => void,
-  onBackend?: (backend: BrowserModelBackend) => void,
+  onBackend?: (backend: BrowserModelBackend, webgpuError?: string) => void,
 ): Promise<FrameObservation[]> {
   if (![startMs,stopMs].every(Number.isFinite) || startMs<0 || stopMs<=startMs) throw new Error('Invalid solve video time range.');
   const models=await loadBrowserModelSessions(progress);
   const {ort,box,pose,backend}=models;
-  onBackend?.(backend);
+  onBackend?.(backend, 'webgpuError' in models ? models.webgpuError : undefined);
   const sampleIntervalMs = backend === 'wasm' ? CPU_SAMPLE_INTERVAL_MS : WEBGPU_SAMPLE_INTERVAL_MS;
   let input: Input | undefined;
   try {

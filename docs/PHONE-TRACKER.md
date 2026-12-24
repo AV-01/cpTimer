@@ -39,6 +39,31 @@ offline on that origin. Footage never leaves the device.
 6. The completed solve shows the reconstructed move list and CFOP timing
    breakdown. Everything is stored in this browser's IndexedDB.
 
+## iPhone WebGPU fix
+
+The first cpTimer build pinned `onnxruntime-web@1.23.2`, which predates the
+Safari/iOS 26 WebGPU fixes in ONNX Runtime. On iPhone Safari the adapter is
+present but the WebGPU execution provider could fail during session setup, so
+the app silently fell back to the slow CPU WASM path or showed the camera
+vision error.
+
+The fork now:
+
+- Uses `onnxruntime-web@1.33.0-dev.20261112-74f861c52`. This includes the
+  WebKit asyncify memory fix (`#33563`, merged after 1.31.1) and the earlier
+  Safari `device.adapterInfo` polyfill (`#26480`). ONNX Runtime's own tests and
+  release notes report the native WebGPU + asyncify build consuming 5-7 GB on
+  Safari/WebKit 26 before that fix.
+- Requests the `GPUAdapter` once and sets `ort.env.webgpu.adapter` explicitly,
+  matching the working Magic Stew worker setup and avoiding a second adapter
+  request on Safari.
+- Removes the unused 29 MB legacy `jsep` runtime files from the PWA precache.
+- Reports the WebGPU failure reason in the reconstruction status when it does
+  have to fall back to CPU WASM.
+
+After pulling a new build on iPhone, close/reopen the PWA or reload twice so
+the service worker picks up the new hashed JS and the new ORT runtime.
+
 ## Upstream alternative: Magic Stew
 
 The same model author publishes a more aggressively optimized local browser

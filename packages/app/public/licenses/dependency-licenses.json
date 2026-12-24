@@ -416,13 +416,13 @@
     },
     {
       "name": "onnxruntime-common",
-      "version": "1.23.2",
+      "version": "1.33.0-dev.20261112-74f861c52",
       "license": "MIT",
       "licenseFiles": []
     },
     {
       "name": "onnxruntime-web",
-      "version": "1.23.2",
+      "version": "1.33.0-dev.20261112-74f861c52",
       "license": "MIT",
       "licenseFiles": []
     },

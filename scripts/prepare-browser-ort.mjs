@@ -8,9 +8,9 @@ const dist = dirname(require.resolve('onnxruntime-web/webgpu'));
 const target = fileURLToPath(new URL('../packages/app/public/vendor/ort/', import.meta.url));
 await mkdir(target, { recursive: true });
 const files = [
+  // ORT 1.31's WebGPU bundle uses the asyncify runtime; the CPU bundle uses
+  // the standard runtime. The jsep files are legacy and only bloat the PWA.
   'ort.webgpu.bundle.min.mjs',
-  'ort-wasm-simd-threaded.jsep.mjs',
-  'ort-wasm-simd-threaded.jsep.wasm',
   'ort-wasm-simd-threaded.asyncify.mjs',
   'ort-wasm-simd-threaded.asyncify.wasm',
   'ort.wasm.bundle.min.mjs',
