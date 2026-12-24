@@ -60,6 +60,11 @@ The fork now:
 - Removes the unused 29 MB legacy `jsep` runtime files from the PWA precache.
 - Reports the WebGPU failure reason in the reconstruction status when it does
   have to fall back to CPU WASM.
+- Falls back to 2D `<canvas>` frame extraction when `VideoFrame.copyTo({format:
+  'RGBA'})` is unsupported (Safari before WebKit's RGB `copyTo` conversion,
+  which reports `layout size is invalid` because decoded frames have multiple
+  YUV planes).
+- Shows the app version (`v1.1.2`) in the top bar and Settings › About.
 
 After pulling a new build on iPhone, close/reopen the PWA or reload twice so
 the service worker picks up the new hashed JS and the new ORT runtime.

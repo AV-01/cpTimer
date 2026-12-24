@@ -113,6 +113,8 @@ export async function observeBrowserVideo(
       const det=new OffscreenCanvas(640,640);
       const raw = new OffscreenCanvas(1,1);
       const display = new OffscreenCanvas(1,1);
+      const frameCanvas = new OffscreenCanvas(1,1);
+      let canvasFrameFallback = false;
       let observedFrame = 0, lastSampledAt = -Infinity;
       let detected = 0, pointCount = 0, landmarkCount = 0, peakBox = 0, peakPose = 0;
       async function run<T>(model:typeof pose, pixels:Uint8ClampedArray, edge:number, decode:(data:Float32Array,dims:readonly number[])=>T){
@@ -138,14 +140,29 @@ export async function observeBrowserVideo(
         lastSampledAt = tMs;
         const frameIndex=observedFrame++;
         let image: {width:number;height:number;data:Uint8ClampedArray};
-        let bytes: Uint8ClampedArray<ArrayBuffer>;
+        let bytes!: Uint8ClampedArray<ArrayBuffer>;
         try {
           const {width, height} = sample.visibleRect;
           if (width < 16 || height < 16 || width * height > 3840 * 2160) throw new Error('Unsupported decoded video size.');
           const videoFrame = sample.toVideoFrame();
           try {
-            bytes = new Uint8ClampedArray(width * height * 4);
-            await videoFrame.copyTo(bytes, {format:'RGBA', layout:[{offset:0,stride:width*4}]});
+            if (!canvasFrameFallback) {
+              try {
+                bytes = new Uint8ClampedArray(width * height * 4);
+                await videoFrame.copyTo(bytes, {format:'RGBA', layout:[{offset:0,stride:width*4}]});
+              } catch (error) {
+                canvasFrameFallback = true;
+                console.info('Browser reconstruction: VideoFrame.copyTo RGBA unavailable; painting decoded frames to a canvas instead.', error);
+              }
+            }
+            if (canvasFrameFallback) {
+              if (frameCanvas.width !== width || frameCanvas.height !== height) {
+                frameCanvas.width = width; frameCanvas.height = height;
+              }
+              const frameContext = frameCanvas.getContext('2d',{willReadFrequently:true})!;
+              frameContext.drawImage(videoFrame, 0, 0, width, height);
+              bytes = frameContext.getImageData(0,0,width,height).data;
+            }
             image = {width,height,data:bytes};
             if (frameIndex === 0) console.info('Browser reconstruction: decoded pixel', Array.from(bytes.slice(bytes.length >>> 1,(bytes.length >>> 1)+12)));
           } finally { videoFrame.close(); }
