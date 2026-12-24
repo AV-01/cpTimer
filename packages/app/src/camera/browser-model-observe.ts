@@ -1,4 +1,5 @@
 import { ALL_FORMATS, BlobSource, VideoSampleSink, Input } from 'mediabunny';
+import type * as OrtModule from 'onnxruntime-web/webgpu';
 import type { FrameObservation } from '@cube/contracts';
 import { ModelObservationTracker, MODEL_CROP_SIDE } from '../../../vision/src/model-observation.js';
 import { readCubeBoxes, readPoseOutput } from '../../../vision/src/model-tensors.js';
@@ -6,34 +7,81 @@ import { letterboxRgba, paddedCropLetterboxRgba } from '../../../vision/src/mode
 import { MovingTarget } from '../../../vision/src/model-target.js';
 import { downloadStockModels } from './model-download.js';
 
-export async function loadBrowserModelSessions(
-  progress: (name: string, fraction: number, attempt: number, source: 'network' | 'cache') => void,
-) {
-  if (!(await navigator.gpu?.requestAdapter())) throw new Error('WebGPU is unavailable in this browser.');
-  const [boxBytes,poseBytes]=await downloadStockModels(progress);
+type BrowserModelBackend = 'webgpu' | 'wasm';
+type BrowserOrt = typeof OrtModule;
+
+async function hasWebGpu(): Promise<boolean> {
+  try {
+    return !!(await navigator.gpu?.requestAdapter());
+  } catch {
+    return false;
+  }
+}
+
+async function loadOrtRuntime(backend: BrowserModelBackend): Promise<BrowserOrt> {
   // Keep the JS loader paired with its matching WASM binaries. Bundling its
   // Emscripten worker through Vite changes how it resolves the runtime ABI.
   const runtimeRoot = new URL(import.meta.env.BASE_URL + 'vendor/ort/', location.origin).href;
-  const runtimeEntry = runtimeRoot + 'ort.webgpu.bundle.min.mjs';
-  const ort = await import(/* @vite-ignore */ runtimeEntry) as typeof import('onnxruntime-web/webgpu');
+  const runtimeEntry = runtimeRoot + (backend === 'webgpu'
+    ? 'ort.webgpu.bundle.min.mjs'
+    : 'ort.wasm.bundle.min.mjs');
+  const ort = await import(/* @vite-ignore */ runtimeEntry) as BrowserOrt;
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmPaths = runtimeRoot;
-  const box=await ort.InferenceSession.create(boxBytes!,{executionProviders:['webgpu']});
+  return ort;
+}
+
+async function openSessions(
+  ort: BrowserOrt,
+  provider: BrowserModelBackend,
+  boxBytes: Uint8Array,
+  poseBytes: Uint8Array,
+) {
+  const box = await ort.InferenceSession.create(boxBytes!, {executionProviders:[provider]});
   try {
-    const pose=await ort.InferenceSession.create(poseBytes!,{executionProviders:['webgpu']});
-    return {ort,box,pose,release:async()=>{try{await pose.release();}finally{await box.release();}}};
+    const pose = await ort.InferenceSession.create(poseBytes!, {executionProviders:[provider]});
+    return {ort,box,pose,backend:provider,release:async()=>{try{await pose.release();}finally{await box.release();}}};
   } catch(error) {
     await box.release();
     throw error;
   }
 }
 
+export async function loadBrowserModelSessions(
+  progress: (name: string, fraction: number, attempt: number, source: 'network' | 'cache') => void,
+) {
+  const [boxBytes,poseBytes]=await downloadStockModels(progress);
+  let webgpuError: unknown;
+  if (await hasWebGpu()) {
+    try {
+      const ort = await loadOrtRuntime('webgpu');
+      return await openSessions(ort, 'webgpu', boxBytes!, poseBytes!);
+    } catch(error) {
+      webgpuError = error;
+      console.warn('Browser reconstruction: WebGPU setup failed; falling back to CPU WASM.', error);
+    }
+  }
+  try {
+    const ort = await loadOrtRuntime('wasm');
+    console.info('Browser reconstruction: WebGPU unavailable; using slower CPU WASM backend.');
+    return await openSessions(ort, 'wasm', boxBytes!, poseBytes!);
+  } catch(error) {
+    if (webgpuError) {
+      const webgpuMessage = webgpuError instanceof Error ? webgpuError.message : String(webgpuError);
+      const cpuMessage = error instanceof Error ? error.message : String(error);
+      throw new Error(`WebGPU failed (${webgpuMessage}) and the CPU fallback failed (${cpuMessage}).`);
+    }
+    throw error;
+  }
+}
+
 /**
  * Human turns and useful settled poses are well below 30 observations a
- * second. Sampling a 60/120 fps clip at 30 fps cuts vision and decoder work
- * without changing the solve window or its timestamps.
+ * second. WebGPU samples a 60/120 fps clip at 30 fps; the slower CPU fallback
+ * samples at 15 fps to halve inference work. Timestamps stay on the clip clock.
  */
-const SAMPLE_INTERVAL_MS = 1000 / 30;
+const WEBGPU_SAMPLE_INTERVAL_MS = 1000 / 30;
+const CPU_SAMPLE_INTERVAL_MS = 1000 / 15;
 
 export async function observeBrowserVideo(
   blob: Blob, startMs: number, stopMs: number,
@@ -42,7 +90,8 @@ export async function observeBrowserVideo(
 ): Promise<FrameObservation[]> {
   if (![startMs,stopMs].every(Number.isFinite) || startMs<0 || stopMs<=startMs) throw new Error('Invalid solve video time range.');
   const models=await loadBrowserModelSessions(progress);
-  const {ort,box,pose}=models;
+  const {ort,box,pose,backend}=models;
+  const sampleIntervalMs = backend === 'wasm' ? CPU_SAMPLE_INTERVAL_MS : WEBGPU_SAMPLE_INTERVAL_MS;
   let input: Input | undefined;
   try {
     input=new Input({source:new BlobSource(blob),formats:ALL_FORMATS});
@@ -76,7 +125,7 @@ export async function observeBrowserVideo(
         const tMs=Math.max(0,(sample.timestamp-pts0)*1000);
         if (tMs < startMs - 0.5) { sample.close(); continue; }
         if (tMs > stopMs + 0.5) { sample.close(); break; }
-        if (tMs - lastSampledAt < SAMPLE_INTERVAL_MS) { sample.close(); continue; }
+        if (tMs - lastSampledAt < sampleIntervalMs) { sample.close(); continue; }
         lastSampledAt = tMs;
         const frameIndex=observedFrame++;
         let image: {width:number;height:number;data:Uint8ClampedArray};

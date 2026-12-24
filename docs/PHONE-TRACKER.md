@@ -16,14 +16,16 @@ offline on that origin. Footage never leaves the device.
    python3 -m http.server 5181 --bind 127.0.0.1 --directory packages/app/dist
    cloudflared tunnel --url http://127.0.0.1:5181
    ```
-2. Open the HTTPS URL in Safari. On iOS, Safari 26 or newer with WebGPU is
-   required for local reconstruction. Add to Home Screen if you want it to feel
-   like an installed app.
+2. Open the HTTPS URL in Safari and add it to Home Screen if you want it to feel
+   like an installed app. WebGPU (Safari 26 or newer on iOS) is used for fast
+   local reconstruction. If WebGPU is unavailable, cpTimer now falls back to a
+   slower CPU WASM backend instead of stopping with a WebGPU error; it samples
+   at 15 observations per second to reduce the cost.
 3. Keep the page online for the first reconstruction. It downloads
    `cube-bbox-640.onnx` (~11 MB) and `cube-pose-256.onnx` (~85 MB), verifies
-   their SHA-256 digests, and caches them. The app shell and local ONNX Runtime
-   WebGPU files are cached by the service worker, so a subsequent reload works
-   offline.
+   their SHA-256 digests, and caches them. The app shell and both local ONNX
+   Runtime WebGPU and WASM files are cached by the service worker, so a
+   subsequent reload works offline.
 4. On the timer, tap **Turn camera on** and allow camera access. In Settings →
    Vision, keep **Reconstruct filmed solves** enabled. Set the solving
    orientation if you do not hold the cube with yellow on top and blue toward
@@ -70,19 +72,23 @@ on the laptop. This needs the matching HTTPS origin and network for signaling.
 - The decoder is a legal cube-state beam search over 24 whole-cube orientations,
   not a free-running move classifier. It uses the exact starting scramble and
   verifies that the reconstructed sequence replays to solved before saving.
-- This fork samples video at up to 30 observations per second and skips frames
+- This fork samples video at up to 30 observations per second with WebGPU and
+  15 observations per second with the CPU WASM fallback, and skips frames
   outside the solve window. On the 48.36 s, 120 fps public demo (`gtD1s`) this
   preserved the same 77 fixed-frame moves after algebraic simplification; the
   raw timeline also included cancelling regrip/face-turn noise.
-- Local WebGPU speed is hardware- and browser-dependent. On the AMD integrated
-  GPU Linux test machine, a 48 s 120 fps clip took several minutes to fit and
-  decode at 30 fps sampling. A typical 10–20 s solve recorded by cpTimer is
-  much shorter; performance on an iPhone 15 is not measured here.
+- Local reconstruction speed is hardware- and browser-dependent. On the AMD
+  integrated GPU Linux test machine, a 48 s 120 fps clip took several minutes
+  to fit and decode at 30 fps sampling with WebGPU. A browser with no WebGPU
+  adapter successfully used the CPU WASM fallback on a short solve tail and
+  verified the reconstructed moves to solved; expect CPU fallback to be much
+  slower than WebGPU on a full solve. Performance on an iPhone 15 is not
+  measured here.
 - The model's accuracy depends on cube visibility, lighting, framing, and a
   correct starting orientation. Hidden stickers are inferred through the cube
   constraints; a long fully hidden interval can still produce an abstention or
   an incorrect pass. Review the result rather than treating a solved replay as
   proof that every move matched physical reality.
-- `SAMPLE_INTERVAL_MS` in `packages/app/src/camera/browser-model-observe.ts`
-  controls the observation rate. Lowering it speeds up processing; raising it
-  back to full frame rate costs more compute.
+- `WEBGPU_SAMPLE_INTERVAL_MS` and `CPU_SAMPLE_INTERVAL_MS` in
+  `packages/app/src/camera/browser-model-observe.ts` control the observation
+  rates.

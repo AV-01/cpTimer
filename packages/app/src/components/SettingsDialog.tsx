@@ -458,7 +458,7 @@ export function SettingsDialog({ open, tab, onTab, onClose, settings, onChange, 
             <>
               {tabTitle('vision')}
               <p className="muted tab-intro">
-                Video reconstruction, live scramble checking and POV calibration run in this browser with WebGPU. Pinned model checkpoints download directly from their source when needed, are cached on this device after verification, and camera frames and solve footage stay here.
+                Video reconstruction, live scramble checking and POV calibration run in this browser. WebGPU is used when available; video reconstruction falls back to CPU WASM when it is not (slower). Pinned model checkpoints download directly from their source when needed, are cached on this device after verification, and camera frames and solve footage stay here.
               </p>
               <Row label="Camera panel" hint="These are also available by right-clicking the Camera panel and choosing Configure.">
                 {panelForm('camera')}

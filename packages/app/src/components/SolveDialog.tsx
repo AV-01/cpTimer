@@ -404,7 +404,7 @@ export function SolveDialog(props: Props) {
                   {props.reconstructNote?.startsWith("Couldn't reconstruct:") ? 'Retry reconstruction' : solve.reconstruction?.source === 'video' ? 'Reconstruct again from video' : 'Reconstruct from video'}
                 </button>}
                 {props.onReconstruct && <>
-                  <span className="muted">Runs on this device with WebGPU. Verified model weights are cached on this device after their first direct download from the original public source; the recording stays here.</span>
+                  <span className="muted">Runs on this device. WebGPU is used when available; otherwise reconstruction falls back to slower CPU WASM. Verified model weights are cached on this device after their first direct download from the original public source; the recording stays here.</span>
                 </>}
                 {props.reconstructNote && <span className="muted">{props.reconstructNote}</span>}
               </div>
