@@ -314,7 +314,8 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
   const cameraPanelOptions = optionsFor('camera', settings.panelOptions);
   const effectiveDeviceId = effectiveCameraId(camera.stream, settings.cameraId);
   const activePovCalibration = cameraCalibrationFor(settings, effectiveDeviceId);
-  const recorder = useSolveRecorder(camera.stream);
+  const cameraVideo = useRef<HTMLVideoElement | null>(null);
+  const recorder = useSolveRecorder(camera.stream, cameraVideo);
   const videoRecon = useVideoReconstruct();
   const reconstructApplies = event === '333' && settings.inputMode === 'timer';
   const reconstructOn = reconstructApplies && settings.videoReconstruct !== false;
@@ -1081,6 +1082,7 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
             camera: (
               <CameraPanel
                 camera={camera}
+                videoRef={cameraVideo}
                 phone={{ pairing: { state: 'idle' }, start: () => {}, stop: () => {} }}
                 canSwitchSource={false}
                 followCube={cameraPanelOptions.followCube}

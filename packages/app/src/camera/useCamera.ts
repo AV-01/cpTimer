@@ -7,7 +7,7 @@
  * when to start, discard or finish, and a finished clip is saved with its
  * solve and the timer markers.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { FinishedSolve } from '@cube/timer';
 import { db } from '../data/db.js';
 import { markersFor, pickMimeType, TAIL_MS } from './recording.js';
@@ -115,6 +115,53 @@ interface Take {
   chunks: Blob[];
   /** performance.now() when the recorder actually started. */
   startMs: number;
+  stopSource?: () => void;
+}
+
+/**
+ * iOS can report portrait camera tracks as landscape and omit or invert the
+ * recorded rotation matrix, so the file plays stretched. Record the already
+ * oriented preview instead: the canvas is exactly what the user sees.
+ */
+function canvasCapture(stream: MediaStream, video: HTMLVideoElement | null): { stream: MediaStream; videoOnly: MediaStream; stop: () => void } | null {
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+  canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context || typeof canvas.captureStream !== 'function') return null;
+  try {
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const videoStream = canvas.captureStream(30);
+    const videoOnly = new MediaStream(videoStream.getVideoTracks());
+    const recordStream = new MediaStream([...videoStream.getVideoTracks(), ...stream.getAudioTracks()]);
+    let stopped = false;
+    let last = 0;
+    let frame = 0;
+    const draw = (now: number) => {
+      if (stopped) return;
+      if (now - last >= 1000 / 30 - 2) {
+        last = now;
+        if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+          try { context.drawImage(video, 0, 0, canvas.width, canvas.height); } catch { /* camera ended */ }
+        }
+      }
+      frame = requestAnimationFrame(draw);
+    };
+    frame = requestAnimationFrame(draw);
+    return {
+      stream: recordStream,
+      videoOnly,
+      stop: () => {
+        stopped = true;
+        cancelAnimationFrame(frame);
+        for (const track of videoStream.getTracks()) track.stop();
+      },
+    };
+  } catch {
+    return null;
+  }
 }
 
 export interface SolveRecorder {
@@ -126,31 +173,56 @@ export interface SolveRecorder {
   finish: (solveId: string, finished: FinishedSolve) => Promise<boolean>;
 }
 
-export function useSolveRecorder(stream: MediaStream | null): SolveRecorder {
+export function useSolveRecorder(stream: MediaStream | null, video?: RefObject<HTMLVideoElement | null>): SolveRecorder {
   const take = useRef<Take | null>(null);
   const [recording, setRecording] = useState(false);
 
   const discard = useCallback(() => {
     const t = take.current;
     take.current = null;
-    if (t && t.recorder.state !== 'inactive') {
-      t.recorder.onstop = null;
-      t.recorder.stop();
+    if (t) {
+      if (t.recorder.state !== 'inactive') {
+        t.recorder.onstop = null;
+        t.recorder.stop();
+      }
+      t.stopSource?.();
     }
     setRecording(false);
   }, []);
 
   const start = useCallback(() => {
     if (!stream || take.current || typeof MediaRecorder === 'undefined') return;
-    const mime = pickMimeType((m) => MediaRecorder.isTypeSupported(m), stream.getAudioTracks().length > 0);
-    const recorder = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), videoBitsPerSecond: 5_000_000 });
-    const t: Take = { recorder, chunks: [], startMs: performance.now() };
+    const captured = canvasCapture(stream, video?.current ?? null);
+    const source = captured?.stream ?? stream;
+    const mime = pickMimeType((m) => MediaRecorder.isTypeSupported(m), source.getAudioTracks().length > 0);
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(source, { ...(mime && { mimeType: mime }), videoBitsPerSecond: 5_000_000 });
+    } catch {
+      if (!captured) return;
+      // Some Safari versions reject mixed canvas+audio streams; keep the upright canvas video without audio.
+      try {
+        const videoMime = pickMimeType((m) => MediaRecorder.isTypeSupported(m), false);
+        recorder = new MediaRecorder(captured.videoOnly, { ...(videoMime && { mimeType: videoMime }), videoBitsPerSecond: 5_000_000 });
+      } catch {
+        captured.stop();
+        recorder = new MediaRecorder(stream, { videoBitsPerSecond: 5_000_000 });
+      }
+      const t: Take = { recorder, chunks: [], startMs: performance.now(), stopSource: captured.stop };
+      recorder.ondataavailable = (e) => e.data.size && t.chunks.push(e.data);
+      recorder.onstart = () => (t.startMs = performance.now());
+      recorder.start(250);
+      take.current = t;
+      setRecording(true);
+      return;
+    }
+    const t: Take = { recorder, chunks: [], startMs: performance.now(), stopSource: captured?.stop };
     recorder.ondataavailable = (e) => e.data.size && t.chunks.push(e.data);
     recorder.onstart = () => (t.startMs = performance.now());
     recorder.start(250);
     take.current = t;
     setRecording(true);
-  }, [stream]);
+  }, [stream, video]);
 
   const finish = useCallback((solveId: string, finished: FinishedSolve) => {
     const t = take.current;
@@ -160,12 +232,13 @@ export function useSolveRecorder(stream: MediaStream | null): SolveRecorder {
     return new Promise<boolean>((resolve) => {
       window.setTimeout(() => {
         t.recorder.onstop = () => {
+          t.stopSource?.();
           const mime = t.recorder.mimeType || t.chunks[0]?.type || 'video/webm';
           db.videos.put({ solveId, blob: new Blob(t.chunks, { type: mime }), mime, markers, createdAt: Date.now() }).then(() => resolve(true), () => resolve(false));
           setRecording(false);
         };
         if (t.recorder.state !== 'inactive') t.recorder.stop();
-        else resolve(false);
+        else { t.stopSource?.(); resolve(false); }
       }, TAIL_MS);
     });
   }, []);

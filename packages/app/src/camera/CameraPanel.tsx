@@ -1,5 +1,5 @@
 /** The live camera card: preview, camera choice, recording light, on/off. */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { Select } from '../components/Select.js';
 import type { Camera } from './useCamera.js';
 import { ScrambleCheck } from './ScrambleCheck.js';
@@ -25,6 +25,7 @@ interface Props {
   box?: LiveCubeBox;
   phone: ReturnType<typeof usePhoneCamera>;
   canSwitchSource: boolean;
+  videoRef?: RefObject<HTMLVideoElement | null>;
 }
 
 function reconstructLine(s: ReconstructStatus): string | null {
@@ -43,11 +44,12 @@ function reconstructLine(s: ReconstructStatus): string | null {
   }
 }
 
-export function CameraPanel({ camera, active, recording, deviceId, blockedReason, onActive, onDevice, check, followStatus, reconstruct, calibration, followCube, box, phone, canSwitchSource }: Props) {
+export function CameraPanel({ camera, active, recording, deviceId, blockedReason, onActive, onDevice, check, followStatus, reconstruct, calibration, followCube, box, phone, canSwitchSource, videoRef }: Props) {
   const reconLine = reconstruct ? reconstructLine(reconstruct) : null;
   const pairing = phone.pairing;
   const usingPhone = pairing.state !== 'idle' && pairing.state !== 'error';
-  const video = useRef<HTMLVideoElement>(null);
+  const ownVideo = useRef<HTMLVideoElement>(null);
+  const video = videoRef ?? ownVideo;
   const overlay = useRef<HTMLDivElement>(null);
   const heldBox = useRef<LiveCubeBox>(undefined);
   useEffect(() => {
