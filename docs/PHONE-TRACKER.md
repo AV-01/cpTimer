@@ -36,6 +36,25 @@ offline on that origin. Footage never leaves the device.
 6. The completed solve shows the reconstructed move list and CFOP timing
    breakdown. Everything is stored in this browser's IndexedDB.
 
+## Upstream alternative: Magic Stew
+
+The same model author publishes a more aggressively optimized local browser
+application, **Magic Stew**: <https://github.com/joongpa/magic-stew>, live at
+<https://joongpa.github.io/magic-stew/timer/>. It uses local WebGPU ONNX
+inference plus Rust/WASM pose fitting and move search, a live camera timer with
+a 30-second search limit, worker-pool scheduling, and offline PWA caching. Like
+cpTimer it keeps footage on-device and downloads the model weights once.
+
+Try Magic Stew on the phone if cpTimer's reconstruction latency is too high. It
+is still labeled early beta, and it is not yet verified end-to-end on the test
+iPhone. On this Linux/AMD integrated-GPU test machine, Magic Stew's default GPU
+preprocessing shader and video preview triggered the amdgpu driver's hard
+recovery/reset. With CPU preprocessing in a local test build, a 12.4 s clip
+processed all 371 frames at roughly 11–16 detection FPS, but a synthetic
+mid-solve tail produced only a partial reconstruction (no progress for 20 s)
+rather than a verified solved result. The public site is configured for GPU
+preprocessing, which could not be validated on this AMD driver.
+
 ## Desktop timer with phone camera
 
 The camera panel also has **Use phone camera**: set `CPTIMER_PHONE_ORIGIN` to an
