@@ -4,6 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db, videoUsage } from '../data/db.js';
 import { DEFAULT_APPEARANCE_CUBE } from '../cube/appearance.js';
 import { DEFAULT_SETTINGS, type OrientationColour, type Settings } from '../data/settings.js';
+import { APP_VERSION } from '../version.js';
 import { FEATURES, type FeatureId } from '../features.js';
 import { PANEL_NAMES } from '../layout/model.js';
 import { CONFIGURABLE, optionsFor, resetOptions, withLegacyFallbacks, withOptions, type ConfigurablePanel, type PanelOptionsMap } from '../layout/panel-options.js';
@@ -552,7 +553,7 @@ export function SettingsDialog({ open, tab, onTab, onClose, settings, onChange, 
           {showTab('about') && (!q || 'about cptimer source code github report issues open source third-party notices licenses licence attribution'.includes(q)) && (
             <>
               {tabTitle('about')}
-              <p className="muted tab-intro">cpTimer is an open-source speedcubing timer.</p>
+              <p className="muted tab-intro">cpTimer v{APP_VERSION} is an open-source speedcubing timer.</p>
               <Row label="Source code" hint="Browse the source and report issues on GitHub.">
                 <a href="https://github.com/sixtyfour1016/cpTimer" target="_blank" rel="noopener noreferrer">View source on GitHub</a>
               </Row>

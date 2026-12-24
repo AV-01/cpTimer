@@ -4,6 +4,7 @@ import type { EventId } from "@cube/timer";
 import type { SessionRow } from "../data/db.js";
 import { EVENTS } from "../events.js";
 import { shortcutLabel } from "../commands.js";
+import { APP_VERSION } from "../version.js";
 
 import { Icon, type IconName } from "./Modal.js";
 import { Select } from "./Select.js";
@@ -114,6 +115,7 @@ export function TopBar({
         >
           <img className="brand-mark" src="/icon.svg" alt="" />
           <span className="brand-name">cpTimer</span>
+          <span className="brand-version" aria-label={`Version ${APP_VERSION}`}>v{APP_VERSION}</span>
         </a>
 
       </nav>
