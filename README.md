@@ -53,9 +53,11 @@ predates the native implementation below; the PWA remains separate.
 uses bundled, ahead-of-time compiled Apple Core ML models, not the ONNX Runtime
 execution-provider bridge. The prior native release's `MLComputeUnits="All"`
 was invalid for its pinned ORT version (`"ALL"` was required), allowing CPU
-fallback before inference. The new path requests ANE/GPU through Apple's typed
-API and tries GPU policy on initialization failure; it does not silently start
-a slow ONNX CPU session. Allowed compute units are not measured chip placement.
+fallback before inference. The new path requests GPU execution through Apple's
+typed API and does not silently start a slow ONNX CPU session. Float32 GPU
+compute preserves raw keypoint/confidence parity; the smaller fp16/ANE candidate
+failed those gates and is not shipped. Allowed compute units are not measured
+chip placement.
 
 The app records locally, preserves the original solve video, and computes moves,
 CFOP splits and deterministic coaching offline. Failure reports and original

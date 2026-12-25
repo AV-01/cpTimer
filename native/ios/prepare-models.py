@@ -1,9 +1,11 @@
 """Export the pinned fp32 checkpoints as static Apple ML Programs.
 
 Conversion is a build step, never a download or compiler dependency on the phone.
-Float32 input/output keeps cpTimer's preprocessing/tensor contract unchanged;
-Core ML uses fp16 weights and internal arithmetic where supported. Parity cases
-are checked on Apple's runtime in CI before any device artifact is delivered.
+Float32 compute preserves cpTimer's preprocessing/tensor contract and keypoint
+confidence. Apple's GPU supports float32 ML Programs; the ANE does not. Full
+fp16 failed the unchanged raw-output parity gates, so this release prioritizes
+GPU inference and accuracy over the smaller fp16/ANE candidate. Parity cases
+are checked on Apple's runtime before a device artifact is delivered.
 """
 import argparse
 import json
@@ -47,9 +49,9 @@ def convert_model(source: Path, destination: Path, edge: int):
         inputs=[ct.TensorType(name="images", shape=(1, 3, edge, edge), dtype=np.float32)],
         outputs=[ct.TensorType(name="output0", dtype=np.float32)],
         minimum_deployment_target=ct.target.iOS17,
-        compute_precision=ct.precision.FLOAT16, convert_to="mlprogram", skip_model_load=True)
+        compute_precision=ct.precision.FLOAT32, convert_to="mlprogram", skip_model_load=True)
     apple.author = "cpTimer native build, derived from the pinned magic-stew checkpoint"
-    apple.short_description = "Cube detector/keypoints, static float32 tensor interface with fp16 compute"
+    apple.short_description = "Cube detector/keypoints, static float32 tensor interface and GPU-compatible float32 compute"
     apple.save(str(destination))
     return examples
 

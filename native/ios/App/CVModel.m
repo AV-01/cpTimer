@@ -66,7 +66,9 @@ static void ModelError(NSError **error, NSString *message) {
     // CPU testing here is explicit. A simulator cannot verify phone placement.
     policies = @[@(MLComputeUnitsCPUOnly)];
 #else
-    policies = @[@(MLComputeUnitsAll), @(MLComputeUnitsCPUAndGPU)];
+    // Float32 ML Programs preserve keypoint confidence and are GPU eligible.
+    // Full fp16 did not meet parity; don't suggest that this graph uses ANE.
+    policies = @[@(MLComputeUnitsCPUAndGPU)];
 #endif
     NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
     for (NSNumber *policy in policies) {
@@ -86,8 +88,7 @@ static void ModelError(NSError **error, NSString *message) {
 #if TARGET_OS_SIMULATOR
                 _backendDescription = @"Apple Core ML (simulator CPU)";
 #else
-                _backendDescription = policy.integerValue == MLComputeUnitsAll
-                    ? @"Apple Core ML (ANE/GPU allowed)" : @"Apple Core ML (GPU allowed)";
+                _backendDescription = @"Apple Core ML (GPU allowed, fp32)";
 #endif
                 [attempts addObject:[NSString stringWithFormat:@"Loaded and predicted %@, computeUnits=%ld, warmup=%.1fms. Core ML selects per-op hardware; this label is a policy, not a measured ANE assignment.",
                     url.lastPathComponent, (long)configuration.computeUnits, warmupMs]];
