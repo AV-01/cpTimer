@@ -92,7 +92,7 @@ final class DeviceVision {
         }
         let byteCount = JSObjectGetTypedArrayByteLength(js, object, nil)
         guard let bytes = JSObjectGetTypedArrayBytesPtr(js, object, nil) else { throw Self.error("Missing model input bytes.") }
-        let result = try model.run(bytes: bytes, count: byteCount)
+        let result = try model.run(bytes: bytes, count: UInt(byteCount))
         let length = result.data.count
         guard length.isMultiple(of: MemoryLayout<Float>.size),
               let array = JSObjectMakeTypedArray(js, kJSTypedArrayTypeFloat32Array, length / MemoryLayout<Float>.size, nil),

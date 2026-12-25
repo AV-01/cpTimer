@@ -24,10 +24,16 @@ export function summarizeSolve(scramble: string, totalMs: number, result: Accept
   if (!result.solved || !record.solved || !record.moves.length) return null;
   const analysis = analyse(record);
   const diagnosis = diagnose(record, analysis);
+  const groups = analysis.splits.map(() => [] as string[]);
+  let phase = 0;
+  for (const { move, endMs } of record.moves) {
+    while (phase + 1 < groups.length && endMs > analysis.splits[phase]!.endMs) phase++;
+    groups[phase]?.push(formatMove(move));
+  }
   return {
     moves: timed.map(({ move, startMs, endMs }) => ({ move: formatMove(move), startMs, endMs })),
-    phases: analysis.splits.map(s => ({ label: stepLabel(s), caseName: stepCase(s),
-      durationMs: s.endMs - s.startMs, moveCount: s.moveCount })),
+    phases: analysis.splits.map((s, i) => ({ label: stepLabel(s), caseName: stepCase(s),
+      durationMs: s.endMs - s.startMs, moveCount: s.moveCount, algorithm: groups[i]!.join(' ') })),
     tips: [...analysis.insights, ...diagnosis.findings.map(f => ({ title: f.short, detail: f.message }))],
     totalMs, penalty: result.finish,
   };

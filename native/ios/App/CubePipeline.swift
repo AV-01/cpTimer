@@ -14,6 +14,7 @@ struct SolveReport: Codable, Sendable {
         let caseName: String?
         let durationMs: Double
         let moveCount: Int
+        let algorithm: String
     }
     struct Tip: Codable, Sendable {
         let title: String

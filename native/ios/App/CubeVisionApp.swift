@@ -171,6 +171,7 @@ private struct SolveScreen: View {
             ForEach(Array(report.phases.enumerated()), id: \.offset) { _, phase in
                 let label = [phase.label, phase.caseName].compactMap { $0 }.joined(separator: " · ")
                 Text("\(label) — \(phase.durationMs / 1000, specifier: "%.2f") s, \(phase.moveCount) moves")
+                if !phase.algorithm.isEmpty { Text(phase.algorithm).font(.caption.monospaced()).textSelection(.enabled) }
             }
             Text("Coach").font(.headline)
             if report.tips.isEmpty { Text("No clear improvement flagged for this solve.") }

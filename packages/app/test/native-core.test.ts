@@ -40,5 +40,6 @@ it('keeps named CFOP stages and measured coaching feedback from the existing eng
       timelineMoves: moves.length, rotations: 0, score: null, lastLayer: null, frames: 0, log: [] } });
   expect(result?.phases.map(p => p.label)).toEqual(['Cross', '1st pair', '2nd pair', '3rd pair', '4th pair', 'OLL', 'PLL', 'AUF']);
   expect(result?.phases.find(p => p.label === 'PLL')?.caseName).toBe('T');
+  expect(result?.phases.map(p => p.algorithm).filter(Boolean).join(' ')).toBe(formatAlg(moves.map(m => m.move)));
   expect(result?.tips.some(t => /pause|wait|stop|recogn/i.test(`${t.title} ${t.detail}`))).toBe(true);
 });
