@@ -49,15 +49,36 @@ predates the native implementation below; the PWA remains separate.
 
 ## Native iPhone app
 
-`native/cube-vision` contains the sideloadable SwiftUI app. Native **1.2.0 (4)**
-uses bundled, ahead-of-time compiled Apple Core ML models, not the ONNX Runtime
-execution-provider bridge. The prior native release's `MLComputeUnits="All"`
+`native/cube-vision` contains the sideloadable SwiftUI app. Native **1.3.0 (5),
+Guided square / GPU** uses bundled, ahead-of-time compiled Apple Core ML models,
+not the ONNX Runtime execution-provider bridge. The prior native release's `MLComputeUnits="All"`
 was invalid for its pinned ORT version (`"ALL"` was required), allowing CPU
 fallback before inference. The new path requests GPU execution through Apple's
 typed API and does not silently start a slow ONNX CPU session. Float32 GPU
 compute preserves raw keypoint/confidence parity; the smaller fp16/ANE candidate
 failed those gates and is not shipped. Allowed compute units are not measured
 chip placement.
+
+The preview is square, with a centered guide covering 70% of its width. Keep the
+cube inside that guide with a small margin. Native analysis crops exactly the
+corresponding square from the camera buffer and resizes it to **192×192**;
+the 640px cube detector is not loaded or called. The pose graph's attention
+shapes, anchor grids and output coordinates are regenerated, not just its input
+label. The full camera frame is still saved for recovery/review.
+
+A conservative RGB difference gate skips near-identical stationary frames; it
+never suppresses a refresh once 200 ms has elapsed. Skipped frames are not invented
+observations or independent solved-finish evidence. At 192px, convolutional
+spatial work is 56.25% of the old 256px pose path; this is not a phone latency
+measurement. A 128px candidate was trialed but is not the default: the smaller
+landmark resolution needs broader accuracy coverage first. Geometric fitting,
+legal-move decoding, and CFOP/coach analysis remain local.
+
+Versions are deliberately separate: **CubeVision 1.3** uses bundle ID
+`com.cptimer.cubevision.v130`; **Cube-Vision 1.2** keeps the original ID. They
+can coexist when signed with distinct IDs. Free Apple signing still has an
+active-app limit. IPA filenames include version, build, commit and profile;
+release tags preserve older binaries rather than replacing a single download.
 
 The app records locally, preserves the original solve video, and computes moves,
 CFOP splits and deterministic coaching offline. Failure reports and original
@@ -67,7 +88,7 @@ incorrectly. Sub-10-second real-iPhone reconstruction is not yet established.
 
 The `Native iPhone device build` workflow exports the pinned checkpoints,
 compares raw model outputs, compiles the Apple models and builds/tests with
-Xcode. Its `CubeVision-IPA` artifact is unsigned for local signing in iloader;
+Xcode. Its versioned `CubeVision-v1.3.0-b5-GuidedGPU` artifact is unsigned for local signing in iloader;
 no Apple Account credentials enter CI. Simulator tests verify the Apple runtime
 and replay behavior, not a physical phone's ANE performance or camera.
 

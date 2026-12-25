@@ -18,14 +18,15 @@ import onnx
 from onnx2torch import convert
 import onnxruntime as ort
 import torch
+from pose_model import pose_at_edge
 
 
 def convert_model(source: Path, destination: Path, edge: int):
-    graph = onnx.load(source)
+    graph = pose_at_edge(onnx.load(source), edge)
     model = convert(graph).eval()
     options = ort.SessionOptions()
     options.intra_op_num_threads = 3
-    reference = ort.InferenceSession(str(source), options, providers=["CPUExecutionProvider"])
+    reference = ort.InferenceSession(graph.SerializeToString(), options, providers=["CPUExecutionProvider"])
     examples = []
     for case in (0, 1):
         if case == 0:
@@ -64,6 +65,6 @@ if __name__ == "__main__":
     args.destination.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(3)
     parity = []
-    for name, edge in (("cube-bbox-640", 640), ("cube-pose-256", 256)):
-        parity.extend(convert_model(args.source / (name + ".onnx"), args.destination / (name + ".mlpackage"), edge))
+    parity.extend(convert_model(args.source / "cube-pose-256.onnx",
+        args.destination / "cube-pose-192.mlpackage", 192))
     (args.destination / "parity.json").write_text(json.dumps(parity))

@@ -3,10 +3,25 @@ import CoreVideo
 import Foundation
 import JavaScriptCore
 
+/// Matches the 70%-width guide in the square, centered aspect-fill preview.
+struct GuidedRegion: Equatable {
+    static let fraction = 0.70
+    static let modelEdge = 192
+    let x: Int
+    let y: Int
+    let side: Int
+
+    init(width: Int, height: Int) {
+        side = max(1, Int((Double(min(width, height)) * Self.fraction).rounded(.down)))
+        x = (width - side) / 2
+        y = (height - side) / 2
+    }
+}
+
 final class DeviceVision {
     private unowned let context: JSContext
     private let core: JSValue
-    private let models: [Int: CVCubeModel]
+    private let model: CVCubeModel
     let backend: String
     private let initializationDetails: String
     private var timings: [Int: Timing] = [:]
@@ -18,7 +33,7 @@ final class DeviceVision {
     }
 
     var diagnostics: String {
-        let predictions = [640, 256].compactMap { edge -> String? in
+        let predictions = [GuidedRegion.modelEdge].compactMap { edge -> String? in
             guard let timing = timings[edge], timing.count > 0 else { return nil }
             return String(format: "%dpx: %d predictions, mean %.2fms, max %.2fms",
                 edge, timing.count, timing.totalMs / Double(timing.count), timing.peakMs)
@@ -36,11 +51,10 @@ final class DeviceVision {
         }
         self.context = context
         self.core = core
-        let box = try CVCubeModel(path: directory.appendingPathComponent("cube-bbox-640.mlmodelc").path, edge: 640)
-        let pose = try CVCubeModel(path: directory.appendingPathComponent("cube-pose-256.mlmodelc").path, edge: 256)
-        models = [640: box, 256: pose]
-        backend = "detector \(box.backendDescription) / pose \(pose.backendDescription)"
-        initializationDetails = "Detector: \(box.diagnostics)\nPose: \(pose.diagnostics)"
+        let edge = GuidedRegion.modelEdge
+        model = try CVCubeModel(path: directory.appendingPathComponent("cube-pose-\(edge).mlmodelc").path, edge: edge)
+        backend = "Guided square · \(edge)px pose · detector off · \(model.backendDescription)"
+        initializationDetails = "ROI: centered 70% of the short frame dimension, resized to \(edge)×\(edge); no detector model.\n\(model.diagnostics)"
         let predict: @convention(block) (JSValue, Int32) -> JSValue? = { [weak self] input, edge in
             guard let self else { return nil }
             do { return try self.run(input, edge: Int(edge)) }
@@ -59,10 +73,8 @@ final class DeviceVision {
         }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { throw Self.error("Missing camera pixels.") }
-        let w = CVPixelBufferGetWidth(pixelBuffer), h = CVPixelBufferGetHeight(pixelBuffer)
-        let scale = min(1, 720 / Double(max(w, h)))
-        let width = max(1, Int((Double(w) * scale).rounded()))
-        let height = max(1, Int((Double(h) * scale).rounded()))
+        let region = GuidedRegion(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+        let width = GuidedRegion.modelEdge, height = GuidedRegion.modelEdge
         let length = width * height * 4
         if packed.length != length {
             packed = NSMutableData(length: length)!
@@ -76,10 +88,11 @@ final class DeviceVision {
             }
             pixels = view
         }
-        var source = vImage_Buffer(data: base, height: vImagePixelCount(h), width: vImagePixelCount(w),
-            rowBytes: CVPixelBufferGetBytesPerRow(pixelBuffer))
+        let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        var source = vImage_Buffer(data: base.advanced(by: region.y * stride + region.x * 4),
+            height: vImagePixelCount(region.side), width: vImagePixelCount(region.side), rowBytes: stride)
         var rgb = vImage_Buffer(data: packed.mutableBytes, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width * 4)
-        if width != w || height != h {
+        if width != region.side {
             if scaled.length != length { scaled.length = length }
             var destination = vImage_Buffer(data: scaled.mutableBytes, height: rgb.height, width: rgb.width, rowBytes: rgb.rowBytes)
             guard vImageScale_ARGB8888(&source, &destination, nil, vImage_Flags(kvImageNoFlags)) == kvImageNoError else {
@@ -96,7 +109,7 @@ final class DeviceVision {
 
     private func run(_ input: JSValue, edge: Int) throws -> JSValue {
         let js = context.jsGlobalContextRef
-        guard let model = models[edge], let object = input.jsValueRef,
+        guard edge == GuidedRegion.modelEdge, let object = input.jsValueRef,
               JSValueGetTypedArrayType(js, object, nil) == kJSTypedArrayTypeFloat32Array else {
             throw Self.error("Invalid cube model input.")
         }

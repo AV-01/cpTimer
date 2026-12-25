@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { SOLVED_FACELETS, WCA_SCHEME, type Face, type FrameObservation, type ViewSide } from '@cube/contracts';
 import { applyMoves, invertAlg, parseAlg, formatAlg } from '@cube/engine';
-import { CubeCore, reconstruct, reconstructionDiagnostics, summarizeSolve } from '../../../native/ios/core.js';
+import { CubeCore, GUIDED_EDGE, guidedFrameChanged, reconstruct, reconstructionDiagnostics, summarizeSolve } from '../../../native/ios/core.js';
 import cfop from '../../engine/test/fixtures/cfop-solves.json';
 
 const sides: ViewSide[] = ['up', 'right', 'front'];
@@ -9,6 +9,21 @@ const reading = (tMs: number, state: string): FrameObservation => ({ frame: tMs 
   sides: sides.map((side, j) => ({ side, stickers: [...state.slice(j * 9, j * 9 + 9)].map(c => ({
     color: WCA_SCHEME[c as Face], confidence: .98,
   })) })) });
+
+it('keeps neural refresh for color movement even when brightness cancels', () => {
+  const reference = new Uint8ClampedArray(GUIDED_EDGE * GUIDED_EDGE * 4).fill(100);
+  const current = reference.slice();
+  expect(guidedFrameChanged(current, reference)).toBe(false);
+  const pixel = 4 * (GUIDED_EDGE + 1);
+  current[pixel] = 130;
+  current[pixel + 1] = 70;
+  expect(guidedFrameChanged(current, reference)).toBe(true);
+  current.set(reference);
+  for (let p = 0; p < current.length; p += 4) {
+    current[p] = current[p + 1] = current[p + 2] = 101;
+  }
+  expect(guidedFrameChanged(current, reference)).toBe(true);
+});
 
 it('uses a legal 25-turn practice scramble without a worker or network', () => {
   const moves = parseAlg(CubeCore.scramble());

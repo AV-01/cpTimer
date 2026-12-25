@@ -72,7 +72,7 @@ jobs:
           set -o pipefail
           xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/CubeVisionDevice" \
-            CODE_SIGNING_ALLOWED=NO build | tee "$RUNNER_TEMP/iphone-build.log"
+            CODE_SIGNING_ALLOWED=NO CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" build | tee "$RUNNER_TEMP/iphone-build.log"
       - name: Exercise direct Apple models and replay on iOS Simulator
         working-directory: native/ios
         run: |
@@ -81,17 +81,17 @@ jobs:
           test -n "$device"
           xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
             -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
-            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES test | tee "$RUNNER_TEMP/iphone-simulator.log"
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" test | tee "$RUNNER_TEMP/iphone-simulator.log"
       - name: Package the verified device app
         run: |
           set -euo pipefail
           app="$RUNNER_TEMP/CubeVisionDevice/Build/Products/Release-iphoneos/CubeVision.app"
           rm "$app/Models/parity.json"
-          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision.ipa"
+          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision-1.3.0-b5-${GITHUB_SHA:0:7}-GuidedGPU.ipa"
       - uses: actions/upload-artifact@v4
         with:
-          name: CubeVision-IPA
-          path: ${{ runner.temp }}/CubeVision.ipa
+          name: CubeVision-v1.3.0-b5-GuidedGPU
+          path: ${{ runner.temp }}/CubeVision-1.3.0-b5-*-GuidedGPU.ipa
           if-no-files-found: error
           retention-days: 7
       - name: Capture the simulator app screen
@@ -101,8 +101,8 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           app="$RUNNER_TEMP/CubeVisionSimulator/Build/Products/Release-iphonesimulator/CubeVision.app"
           xcrun simctl install "$device" "$app"
-          xcrun simctl privacy "$device" grant camera com.cptimer.cubevision || true
-          xcrun simctl launch --terminate-running-process "$device" com.cptimer.cubevision
+          xcrun simctl privacy "$device" grant camera com.cptimer.cubevision.v130 || true
+          xcrun simctl launch --terminate-running-process "$device" com.cptimer.cubevision.v130
           sleep 4
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/CubeVision-screen.png"
       - uses: actions/upload-artifact@v4

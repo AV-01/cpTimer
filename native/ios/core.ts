@@ -4,12 +4,9 @@ import { applyMoves, formatMove, parseAlg } from '@cube/engine';
 import { CAM } from '@cube/decoder';
 import { decodeVideoRequest, type DecodeReply, type DecodeRequest } from '../../packages/app/src/camera/decode.worker.js';
 import { randomTurns } from '../../packages/app/src/scramble/types.js';
-import { letterboxRgba, paddedCropGeometry, paddedCropLetterboxRgba } from '../../packages/vision/src/model-image.js';
 import { MODEL_CROP_SIDE, ModelObservationTracker } from '../../packages/vision/src/model-observation.js';
-import { MovingTarget } from '../../packages/vision/src/model-target.js';
-import { readCubeBoxes, readPoseOutput } from '../../packages/vision/src/model-tensors.js';
+import { readPoseOutput } from '../../packages/vision/src/model-tensors.js';
 
-type Box = [number, number, number, number];
 type ModelOutput = { data: Float32Array; dims: number[] };
 type SolveOptions = Omit<DecodeRequest, 'observations' | 'startMs'>;
 type AcceptedSolve = Extract<DecodeReply, { ok: true }>;
@@ -165,17 +162,39 @@ const bridge = globalThis as typeof globalThis & {
   __runCubeModel?: (input: Float32Array, edge: number) => ModelOutput | null;
   __fitTrace?: (info: unknown) => void;
   __cubeFast?: boolean;
-  __cubeLines?: boolean;
-  __cubeCapture?: boolean;
   CubeCore?: typeof CubeCore;
 };
 const tracker = new ModelObservationTracker();
-const target = new MovingTarget();
 const tensors = new Map<number, Float32Array>();
 const unusedCrop = new Uint8ClampedArray(MODEL_CROP_SIDE * MODEL_CROP_SIDE * 4);
 let observations: FrameObservation[] = [];
-let lastBox: Box | null = null;
-let sinceDetect = 0;
+export const GUIDED_EDGE = 192;
+const gateReference = new Uint8ClampedArray(GUIDED_EDGE * GUIDED_EDGE * 4);
+let lastInferenceMs = -Infinity;
+let gatedFrames = 0;
+
+function unchangedGuidedFrame(data: Uint8ClampedArray, tMs: number) {
+  const previous = observations.at(-1);
+  if (!previous?.cubeFound || previous.midTurn || previous.motion?.some(m => m.confidence > .5)
+      || tMs - lastInferenceMs >= 200) return false;
+  return !guidedFrameChanged(data, gateReference);
+}
+
+export function guidedFrameChanged(data: Uint8ClampedArray, reference: Uint8ClampedArray) {
+  let total = 0;
+  // Compare RGB, not just luma: an equal-brightness color swap is still motion.
+  for (let y = 1; y < GUIDED_EDGE; y += 3) {
+    for (let x = 1; x < GUIDED_EDGE; x += 3) {
+      const p = 4 * (y * GUIDED_EDGE + x);
+      for (let c = 0; c < 3; c++) {
+        const delta = Math.abs(data[p + c]! - reference[p + c]!);
+        if (delta > 4) return true;
+        total += delta;
+      }
+    }
+  }
+  return total > 64 * 64 * 3 * .75;
+}
 
 function infer(pixels: Uint8ClampedArray, edge: number): ModelOutput {
   const size = edge * edge;
@@ -198,44 +217,29 @@ export const CubeCore = {
   scramble: () => randomTurns(Math.random, ['U', 'D', 'L', 'R', 'F', 'B'], 25),
   reset() {
     tracker.reset();
-    target.reset();
     observations = [];
     lastAttempt = null;
-    lastBox = null;
-    sinceDetect = 0;
+    lastInferenceMs = -Infinity;
+    gatedFrames = 0;
   },
   observe(data: Uint8ClampedArray, width: number, height: number, frame: number, tMs: number): void {
-    const image = { data, width, height };
-    if (!lastBox || sinceDetect >= 4) {
-      const detector = letterboxRgba(image, 640);
-      const { data: raw, dims } = infer(detector.pixels, 640);
-      const candidates = readCubeBoxes(raw, dims, detector.transform);
-      lastBox = target.choose(data, width, height, candidates.map(c => ({ box: c.rect, score: c.score })));
-      sinceDetect = 0;
-    } else sinceDetect++;
-    if (!lastBox) {
-      observations.push(tracker.process({ frame, tMs, box: null, points: [] }).observation);
-      return;
+    if (width !== GUIDED_EDGE || height !== GUIDED_EDGE || data.length !== width * height * 4) {
+      throw new Error(`Guided analysis requires the ${GUIDED_EDGE}px solve-square crop.`);
     }
-    const box = lastBox;
-    const roi = paddedCropLetterboxRgba(image, box, 256);
-    const { data: raw, dims } = infer(roi.pixels, 256);
-    const { points, landmarks } = readPoseOutput(raw, dims, roi.transform);
-    const linesEnabled = bridge.__cubeLines === true;
-    const cropPixels = linesEnabled
-      ? paddedCropLetterboxRgba(image, box, MODEL_CROP_SIDE)
-      : { ...paddedCropGeometry(image, box, MODEL_CROP_SIDE), pixels: unusedCrop };
+    if (unchangedGuidedFrame(data, tMs)) { gatedFrames++; return; }
+    const { data: raw, dims } = infer(data, GUIDED_EDGE);
+    lastInferenceMs = tMs;
+    gateReference.set(data);
+    const { points, landmarks } = readPoseOutput(raw, dims, { scale: 1, x: 0, y: 0, width, height });
+    const scale = MODEL_CROP_SIDE / GUIDED_EDGE;
     function position<P extends { x: number; y: number }>(p: P): P {
-      const { scale, x, y } = cropPixels.transform;
-      return { ...p, x: p.x * scale + x, y: p.y * scale + y };
+      return { ...p, x: p.x * scale, y: p.y * scale };
     }
-    const modelPoints = points.map(position);
-    const modelLandmarks = landmarks.map(position);
-    const cropTransform = [...cropPixels.origin, cropPixels.transform.scale, cropPixels.transform.x, cropPixels.transform.y] as [number, number, number, number, number];
-    const { observation } = tracker.process({ frame, tMs, box, points: modelPoints,
-      landmarks: modelLandmarks, rgba: cropPixels.pixels,
-      cropTransform }, { fast: bridge.__cubeFast !== false, ...(linesEnabled ? {} : { lines: false }) });
-    if (!observation.cubeFound) lastBox = null;
+    const { observation } = tracker.process({
+      frame, tMs, box: [0, 0, width, height],
+      points: points.map(position), landmarks: landmarks.map(position),
+      rgba: unusedCrop, cropTransform: [0, 0, scale, 0, 0],
+    }, { fast: bridge.__cubeFast !== false, lines: false });
     observations.push(observation);
   },
   // Late starts, early ends and holes in capture coverage merit a dense scan of
@@ -253,7 +257,8 @@ export const CubeCore = {
   },
   count: () => observations.length,
   observationSnapshot: () => JSON.stringify(observations),
-  diagnostics: (stopMs: number) => JSON.stringify({ ...reconstructionDiagnostics(observations, stopMs), attempt: lastAttempt }),
+  diagnostics: (stopMs: number) => JSON.stringify({ ...reconstructionDiagnostics(observations, stopMs),
+    profile: 'guided-square-192-gpu', detectorCalls: 0, poseCalls: observations.length, gatedFrames, attempt: lastAttempt }),
   solve(scramble: string, stopMs: number, top: string, front: string, standard: boolean, beam = 80): string {
     return JSON.stringify(reconstruct(observations, { scramble, stopMs, orientation: { top, front },
       preset: standard ? 'standard' : 'fast', ...(standard ? {} : { beam }) }));

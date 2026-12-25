@@ -33,6 +33,21 @@ final class CubeVisionTests: XCTestCase {
         XCTAssertEqual(VideoScanProgress(startMs: 35, endMs: 35).fraction(at: 35), 0)
     }
 
+    func testGuideMatchesNativeCropForPortraitAndLandscape() {
+        let portrait = GuidedRegion(width: 720, height: 1280)
+        XCTAssertEqual(portrait.side, 504)
+        XCTAssertEqual(portrait.x, 108)
+        XCTAssertEqual(portrait.y, 388)
+        let landscape = GuidedRegion(width: 1280, height: 720)
+        XCTAssertEqual(landscape.side, portrait.side)
+        XCTAssertEqual(landscape.x, portrait.y)
+        XCTAssertEqual(landscape.y, portrait.x)
+        let padded = GuidedRegion(width: 721, height: 1281)
+        XCTAssertGreaterThanOrEqual(padded.x, 0)
+        XCTAssertLessThanOrEqual(padded.x + padded.side, 721)
+        XCTAssertLessThanOrEqual(padded.y + padded.side, 1281)
+    }
+
     func testBundledModelsProcessOneUnsolvableCameraFrame() throws {
         let (context, core) = try loadCore()
         let models = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("Models", isDirectory: true)
@@ -53,5 +68,7 @@ final class CubeVisionTests: XCTestCase {
         let attempt = try XCTUnwrap(diagnostic["attempt"] as? [String: Any])
         XCTAssertEqual(attempt["reason"] as? String, "finish-not-observed")
         XCTAssertEqual(diagnostic["cubeFoundFrames"] as? Int, 0)
+        XCTAssertEqual(diagnostic["detectorCalls"] as? Int, 0)
+        XCTAssertEqual(diagnostic["poseCalls"] as? Int, 1)
     }
 }

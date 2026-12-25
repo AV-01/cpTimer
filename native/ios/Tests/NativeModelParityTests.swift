@@ -16,8 +16,8 @@ final class NativeModelParityTests: XCTestCase {
     func testAppleModelsPreserveRawCoordinatesAndProbabilities() throws {
         let root = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("Models")
         let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: root.appendingPathComponent("parity.json")))
-        for edge in [640, 256] {
-            let name = edge == 640 ? "cube-bbox-640" : "cube-pose-256"
+        for edge in [192] {
+            let name = "cube-pose-\(edge)"
             let model = try CVCubeModel(path: root.appendingPathComponent(name + ".mlmodelc").path, edge: edge)
             XCTAssertTrue(model.backendDescription.contains("Apple Core ML"))
             for item in cases.filter({ $0.edge == edge }) {
@@ -47,7 +47,7 @@ final class NativeModelParityTests: XCTestCase {
                         XCTAssertTrue(observed.isFinite)
                         let channel = index / anchors
                         let difference = abs(observed - expected)
-                        if channel < 4 || (edge == 256 && (channel == 13 || channel == 14)) {
+                        if channel < 4 || channel == 13 || channel == 14 {
                             maxCoordinateError = max(maxCoordinateError, difference)
                         } else {
                             maxProbabilityError = max(maxProbabilityError, difference)

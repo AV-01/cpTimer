@@ -34,12 +34,12 @@ def iphone_executable(path):
 def package(app, output):
     with (app / 'Info.plist').open('rb') as handle:
         info = plistlib.load(handle)
-    if (info.get('CFBundleIdentifier') != 'com.cptimer.cubevision'
+    if (info.get('CFBundleIdentifier') != 'com.cptimer.cubevision.v130'
             or not iphone_executable(app / info['CFBundleExecutable'])):
         raise ValueError('Expected an arm64 iPhone Cube-Vision device build')
     if not (app / 'CubeCore.js').is_file():
         raise ValueError('The device build is missing CubeCore.js')
-    for name in ('cube-bbox-640.mlmodelc', 'cube-pose-256.mlmodelc'):
+    for name in ('cube-pose-192.mlmodelc',):
         directory = app / 'Models' / name
         if not directory.is_dir() or not any(path.is_file() and path.stat().st_size > 0 for path in directory.rglob('*')):
             raise ValueError(f'The device build is missing the compiled Apple model: {name}')

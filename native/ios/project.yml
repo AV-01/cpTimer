@@ -8,8 +8,9 @@ settings:
     CLANG_ENABLE_OBJC_ARC: YES
     DEVELOPMENT_TEAM: ''
     CODE_SIGNING_ALLOWED: NO
-    MARKETING_VERSION: '1.2.0'
-    CURRENT_PROJECT_VERSION: 4
+    MARKETING_VERSION: '1.3.0'
+    CURRENT_PROJECT_VERSION: 5
+    CUBE_VISION_COMMIT: local
 targets:
   CubeVision:
     type: application
@@ -28,15 +29,16 @@ targets:
       - sdk: CoreML.framework
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.cptimer.cubevision
+        PRODUCT_BUNDLE_IDENTIFIER: com.cptimer.cubevision.v130
         SWIFT_OBJC_BRIDGING_HEADER: App/CVModel.h
         TARGETED_DEVICE_FAMILY: '1'
     info:
       path: Generated/Info.plist
       properties:
-        CFBundleDisplayName: Cube-Vision
+        CFBundleDisplayName: CubeVision 1.3
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CubeVisionCommit: $(CUBE_VISION_COMMIT)
         NSCameraUsageDescription: Record your cube solve and reconstruct its moves on this iPhone.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
@@ -51,7 +53,7 @@ targets:
       - path: Tests
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.cptimer.cubevision.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.cptimer.cubevision.v130.tests
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: CubeVision

@@ -6,6 +6,7 @@ import UIKit
 private extension Bundle {
     var releaseVersionNumber: String? { infoDictionary?["CFBundleShortVersionString"] as? String }
     var buildVersionNumber: String? { infoDictionary?["CFBundleVersion"] as? String }
+    var sourceCommit: String? { infoDictionary?["CubeVisionCommit"] as? String }
 }
 
 @main
@@ -26,6 +27,10 @@ private struct SavedCapture: Codable {
     let videoName: String
     let createdAt: Date
     let appVersion: String
+    var sourceCommit: String?
+    var profile: String?
+    var computeMode: String?
+    var analysisSquareFraction: Double?
     var stopMs: Double?
     var videoStartMs: Double?
     var top: String
@@ -151,6 +156,8 @@ private final class SolveController: ObservableObject {
             try await camera.begin(url: file) { [pipeline] in pipeline.offer($0, at: $1) }
             capture = SavedCapture(scramble: scramble, videoName: file.lastPathComponent, createdAt: Date(),
                 appVersion: "\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))",
+                sourceCommit: Bundle.main.sourceCommit, profile: "Guided square", computeMode: "GPU",
+                analysisSquareFraction: SolveCamera.analysisSquareFraction,
                 top: top, front: front)
             startClock()
             stage = .recording
@@ -271,15 +278,12 @@ private struct SolveScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Cube-Vision").font(.title.bold())
-                    Spacer()
-                    Text("v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))")
-                        .font(.subheadline.monospacedDigit().bold())
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(.thinMaterial, in: Capsule())
-                        .accessibilityLabel("App version")
-                }
+                Text("CubeVision").font(.title2.bold())
+                Text("v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))")
+                    .font(.largeTitle.monospacedDigit().bold())
+                    .accessibilityLabel("App version \(Bundle.main.releaseVersionNumber ?? "?"), build \(Bundle.main.buildVersionNumber ?? "?")")
+                Text("Guided square · GPU mode").font(.headline)
+                Text("Commit \(Bundle.main.sourceCommit ?? "local")").font(.caption.monospaced())
                 Text("Scramble with white on top and green in front.").font(.caption)
                 Text("Engine: \(model.backend)").font(.caption.monospaced())
                     .foregroundStyle(model.backend.localizedCaseInsensitiveContains("CPU") ? .orange : .secondary)
@@ -304,7 +308,22 @@ private struct SolveScreen: View {
                 }
                 CameraPreview(session: model.camera.session)
                     .id(model.lens)
-                    .frame(height: 280).clipped().accessibilityLabel("\(model.lens.rawValue) camera preview")
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        GeometryReader { geometry in
+                            Rectangle()
+                                .strokeBorder(.white, lineWidth: 2)
+                                .frame(width: geometry.size.width * SolveCamera.analysisSquareFraction,
+                                       height: geometry.size.height * SolveCamera.analysisSquareFraction)
+                                .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                        }
+                        .allowsHitTesting(false)
+                    }
+                    .clipped()
+                    .accessibilityLabel("\(model.lens.rawValue) camera preview, unmirrored")
+                    .accessibilityHint("The centered square guide is the analysis area.")
+                Text("Center the cube inside the square with a small margin. Keep the whole cube inside throughout the solve. Only the guide is analyzed; the full camera frame is saved for recovery and review.")
+                    .font(.caption)
                 if let notice = model.notice { Text(notice).foregroundStyle(.red).textSelection(.enabled) }
                 controls
                 orientation
@@ -373,7 +392,11 @@ private struct SolveScreen: View {
             Divider()
             Text("Latest capture · kept on this iPhone").font(.headline)
             Text(capture.scramble).font(.caption.monospaced()).textSelection(.enabled)
-            Text("Files → On My iPhone → Cube-Vision → CubeVision. Nothing is uploaded automatically.")
+            if let profile = capture.profile {
+                Text(profile + (capture.computeMode.map { " · \($0) mode" } ?? ""))
+                    .font(.caption)
+            }
+            Text("Files → On My iPhone → CubeVision 1.3 → CubeVision. Nothing is uploaded automatically.")
                 .font(.caption)
             if let video = model.captureVideo {
                 Button("Play original clip") { reviewURL = video; reviewing = true }
@@ -487,11 +510,18 @@ private struct CameraPreview: UIViewRepresentable {
     final class Surface: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var preview: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if let connection = preview.connection { SolveCamera.orientPortrait(connection) }
+        }
     }
     func makeUIView(context: Context) -> Surface {
         let surface = Surface()
         surface.backgroundColor = .black
-        surface.preview.videoGravity = .resizeAspect
+        // A square aspect-fill view shows the centered min(width, height)
+        // square of the physically portrait, unmirrored camera frame.
+        surface.preview.videoGravity = .resizeAspectFill
         surface.preview.session = session
         return surface
     }

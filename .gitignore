@@ -34,6 +34,7 @@ tools/msvision/detector.py
 
 # Generated native projects, dependency binaries and local sideload packages.
 /native/ios/Generated/
+/native/ios/__pycache__/
 /native/ios/Pods/
 /native/ios/*.xcodeproj/
 /native/ios/*.xcworkspace/

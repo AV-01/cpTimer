@@ -207,7 +207,7 @@ final class SimulatorReplayTests: XCTestCase {
             "CubeCore.js is missing from the app bundle; build the CubeVision target with its Generated resources.")
         let models = try XCTUnwrap(Bundle.main.resourceURL, "The test host has no bundle resources.")
             .appendingPathComponent("Models", isDirectory: true)
-        for name in ["cube-bbox-640.mlmodelc", "cube-pose-256.mlmodelc"] {
+        for name in ["cube-pose-192.mlmodelc"] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: models.appendingPathComponent(name).path),
                 "\(name) is missing; run native/ios/prepare-models.mjs so Generated/Models is populated.")
         }

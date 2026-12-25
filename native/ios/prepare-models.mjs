@@ -21,7 +21,9 @@ async function verify(path, model) {
   }
   return bytes === model.bytes && hash.digest('hex') === model.sha256;
 }
-await Promise.all(STOCK_MODELS.map(async model => {
+const pose = STOCK_MODELS.find(model => model.name === 'cube-pose-256.onnx');
+if (!pose) throw new Error('Pinned pose checkpoint is missing');
+await Promise.all([pose].map(async model => {
   const dest = join(output, model.name);
   if (await verify(dest, model)) return;
   const tmp = `${dest}.part`;

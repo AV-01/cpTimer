@@ -2,6 +2,10 @@ import AVFoundation
 import Foundation
 
 final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    // Matches the native inference ROI: centered, 70% of the raw frame's
+    // shorter dimension. Recording keeps the entire portrait camera frame.
+    static let analysisSquareFraction = GuidedRegion.fraction
+
     enum Lens: String, Sendable {
         case rear = "Rear", front = "Front"
 
@@ -149,6 +153,11 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = false
         }
+        // Avoid an independently stabilized/cropped field of view between
+        // the preview guide and the full frames delivered for analysis.
+        if connection.isVideoStabilizationSupported {
+            connection.preferredVideoStabilizationMode = .off
+        }
     }
 
     private func configureVideoConnection() throws {
@@ -220,6 +229,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         do {
             if take.writer == nil { try startWriter(take, at: pts, pixels: pixels) }
             if let input = take.input, input.isReadyForMoreMediaData {
+                // Save the original full-frame sample, not the analysis ROI.
                 guard input.append(sample) else { throw take.writer?.error ?? Self.error("A camera frame could not be recorded.") }
                 if take.first == nil { take.first = pts }
                 take.count += 1

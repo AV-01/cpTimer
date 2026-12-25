@@ -374,7 +374,9 @@ final class CubePipeline: @unchecked Sendable {
             if tMs > cutoff { return false }
             // Repair pass uses the same 10 Hz cadence as live analysis.
             guard tMs > previous else { return true }
-            if let last = lastSampleMs, tMs - last < 100 { return true }
+            // Two milliseconds allow for fractional 30/60fps presentation
+            // timestamps; strict <100 otherwise accidentally becomes 7.5Hz.
+            if let last = lastSampleMs, tMs - last < 98 { return true }
             lastSampleMs = tMs
             try observe(pixels, tMs, runtime: runtime)
             previous = tMs
