@@ -2,6 +2,12 @@ name: Native iPhone device build
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Hosted Mac pool
+        type: choice
+        options: [macos-latest, macos-15-intel]
+        default: macos-latest
   push:
     branches: [native/cube-vision]
 
@@ -9,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-ios-${{ github.ref }}
+  group: native-ios-${{ github.ref }}-${{ inputs.runner || 'macos-latest' }}
   cancel-in-progress: true
 
 jobs:
@@ -38,7 +44,7 @@ jobs:
           retention-days: 7
   build:
     needs: models
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
