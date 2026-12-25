@@ -130,6 +130,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
             if take.writer == nil { try startWriter(take, at: pts, pixels: pixels) }
             if let input = take.input, input.isReadyForMoreMediaData {
                 guard input.append(sample) else { throw take.writer?.error ?? Self.error("A camera frame could not be recorded.") }
+                if take.first == nil { take.first = pts }
                 take.count += 1
             }
             // The analysis queue accepts or drops without blocking recording.
@@ -150,7 +151,6 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         writer.startSession(atSourceTime: pts)
         take.writer = writer
         take.input = input
-        take.first = pts
     }
 
     private func now() -> CMTime { CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock()) }

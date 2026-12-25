@@ -14,7 +14,11 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +58,7 @@ jobs:
           tar -czf "$RUNNER_TEMP/CubeVision-device-app.tar.gz" -C "$RUNNER_TEMP/unsigned" CubeVision.app
       - uses: actions/upload-artifact@v4
         with:
-          name: CubeVision-device-app
+          name: CubeVision-device-app-${{ matrix.runner }}
           path: ${{ runner.temp }}/CubeVision-device-app.tar.gz
           if-no-files-found: error
           retention-days: 7
@@ -66,11 +70,11 @@ jobs:
           test -n "$device"
           xcodebuild -workspace CubeVision.xcworkspace -scheme CubeVision -configuration Release \
             -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
-            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test | tee "$RUNNER_TEMP/iphone-simulator.log"
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES test | tee "$RUNNER_TEMP/iphone-simulator.log"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: CubeVision-diagnostics
+          name: CubeVision-diagnostics-${{ matrix.runner }}
           path: ${{ runner.temp }}/iphone-*.log
           if-no-files-found: ignore
           retention-days: 7
