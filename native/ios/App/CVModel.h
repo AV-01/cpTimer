@@ -16,6 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable CVCubeTensor *)runWithBytes:(const void *)bytes
                                  count:(NSUInteger)count
                                  error:(NSError **)error NS_SWIFT_NAME(run(bytes:count:));
+@property(nonatomic, readonly) NSString *backendDescription;
 @end
 
 NS_ASSUME_NONNULL_END

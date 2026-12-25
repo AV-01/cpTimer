@@ -30,20 +30,20 @@ static void ModelError(NSError **error, NSString *message) {
 @end
 
 @implementation CVCubeModel {
-    ORTEnv *_environment;
     ORTSession *_session;
     NSMutableData *_buffer;
     NSDictionary<NSString *, ORTValue *> *_inputs;
     NSString *_outputName;
     NSSet<NSString *> *_outputNames;
+    NSString *_backendDescription;
 }
 
 - (instancetype)initWithModelPath:(NSString *)path edge:(NSInteger)edge coreML:(BOOL)coreML error:(NSError **)error {
     self = [super init];
     if (!self) return nil;
-    _environment = [[ORTEnv alloc] initWithLoggingLevel:ORTLoggingLevelWarning error:error];
+    ORTEnv *environment = [[ORTEnv alloc] initWithLoggingLevel:ORTLoggingLevelError error:error];
     ORTSessionOptions *options = [[ORTSessionOptions alloc] initWithError:error];
-    if (!_environment || !options) return nil;
+    if (!environment || !options) return nil;
     if (![options setIntraOpNumThreads:3 error:error] ||
         ![options setGraphOptimizationLevel:ORTGraphOptimizationLevelAll error:error]) return nil;
     if (coreML) {
@@ -52,10 +52,14 @@ static void ModelError(NSError **error, NSString *message) {
             return nil;
         }
         if (![options appendCoreMLExecutionProviderWithOptionsV2:@{
-            @"ModelFormat": @"MLProgram", @"MLComputeUnits": @"All"
+            @"ModelFormat": @"MLProgram",
+            @"MLComputeUnits": @"All",
+            @"RequireStaticInputShapes": @"1",
+            @"ModelCacheDirectory": [NSTemporaryDirectory() stringByAppendingPathComponent:@"CoreMLCache"],
+            @"ProfileComputePlan": @"1",
         } error:error]) return nil;
     }
-    _session = [[ORTSession alloc] initWithEnv:_environment modelPath:path sessionOptions:options error:error];
+    _session = [[ORTSession alloc] initWithEnv:environment modelPath:path sessionOptions:options error:error];
     if (!_session) return nil;
     NSArray<NSString *> *inputs = [_session inputNamesWithError:error];
     if (!inputs) return nil;
@@ -72,10 +76,14 @@ static void ModelError(NSError **error, NSString *message) {
                                                    shape:@[@1, @3, @(edge), @(edge)] error:error];
     if (!input) return nil;
     _inputs = @{inputs.firstObject: input};
-    // Compile/warm the chosen provider before starting capture.
+    // Compile/warm the chosen provider before starting capture. Log Core ML's
+    // partition summary with the run, for diagnostics only.
     if (![self predict:error]) return nil;
+    _backendDescription = coreML ? @"Core ML (CoreML EP)" : @"CPU";
     return self;
 }
+
+- (NSString *)backendDescription { return _backendDescription; }
 
 - (CVCubeTensor *)predict:(NSError **)error {
     NSDictionary<NSString *, ORTValue *> *results = [_session runWithInputs:_inputs outputNames:_outputNames

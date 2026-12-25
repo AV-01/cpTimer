@@ -37,6 +37,7 @@ final class CubeVisionTests: XCTestCase {
         let (context, core) = try loadCore()
         let models = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("Models", isDirectory: true)
         let vision = try DeviceVision(context: context, models: models)
+        XCTAssertTrue(vision.backend.contains("Core ML") || vision.backend.contains("CPU"))
         var image: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(nil, 160, 240, kCVPixelFormatType_32BGRA, nil, &image), kCVReturnSuccess)
         let buffer = try XCTUnwrap(image)

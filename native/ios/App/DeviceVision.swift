@@ -17,19 +17,19 @@ final class DeviceVision {
         guard let core = context.objectForKeyedSubscript("CubeCore"), core.isObject else {
             throw Self.error("The reconstruction core was not loaded.")
         }
-        func load(_ coreML: Bool) throws -> [Int: CVCubeModel] {
-            let box = try CVCubeModel(path: directory.appendingPathComponent("cube-bbox-640.onnx").path, edge: 640, coreML: coreML)
-            let pose = try CVCubeModel(path: directory.appendingPathComponent("cube-pose-256.onnx").path, edge: 256, coreML: coreML)
-            return [640: box, 256: pose]
-        }
         self.context = context
         self.core = core
         do {
-            models = try load(true)
+            models = [640: try CVCubeModel(path: directory.appendingPathComponent("cube-bbox-640.onnx").path, edge: 640, coreML: true),
+                      256: try CVCubeModel(path: directory.appendingPathComponent("cube-pose-256.onnx").path, edge: 256, coreML: true)]
             backend = "ONNX Runtime / Core ML enabled"
         } catch {
-            models = try load(false)
-            backend = "ONNX Runtime / CPU"
+            let failure = error
+            do {
+                models = [640: try CVCubeModel(path: directory.appendingPathComponent("cube-bbox-640.onnx").path, edge: 640, coreML: false),
+                          256: try CVCubeModel(path: directory.appendingPathComponent("cube-pose-256.onnx").path, edge: 256, coreML: false)]
+                backend = "ONNX Runtime / CPU after \(failure.localizedDescription)"
+            } catch { throw error }
         }
         let predict: @convention(block) (JSValue, Int32) -> JSValue? = { [weak self] input, edge in
             guard let self else { return nil }

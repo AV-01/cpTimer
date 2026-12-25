@@ -2,6 +2,11 @@ import AVFoundation
 import AVKit
 import SwiftUI
 
+private extension Bundle {
+    var releaseVersionNumber: String? { infoDictionary?["CFBundleShortVersionString"] as? String }
+    var buildVersionNumber: String? { infoDictionary?["CFBundleVersion"] as? String }
+}
+
 @main
 struct CubeVisionApp: App {
     var body: some Scene {
@@ -26,6 +31,20 @@ private final class SolveController: ObservableObject {
     @Published private(set) var lens: SolveCamera.Lens = .rear
     @Published private(set) var progress = ReconstructionProgress.savingVideo
     @Published private(set) var processingStarted = 0.0
+    @Published private(set) var solveClockMs = 0.0
+    private var solveTicker: Task<Void, Never>?
+
+    func startClock() {
+        solveTicker?.cancel()
+        let start = ProcessInfo.processInfo.systemUptime
+        solveTicker = Task { @MainActor in
+            while !Task.isCancelled {
+                solveClockMs = (ProcessInfo.processInfo.systemUptime - start) * 1_000
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+    }
+
     @Published var top = "D"
     @Published var front = "B"
     let camera = SolveCamera()
@@ -88,6 +107,7 @@ private final class SolveController: ObservableObject {
             let file = folder.appendingPathComponent(UUID().uuidString + ".mov")
             try await pipeline.begin()
             try await camera.begin(url: file) { [pipeline] in pipeline.offer($0, at: $1) }
+            startClock()
             stage = .recording
         } catch { show(error) }
     }
@@ -97,6 +117,7 @@ private final class SolveController: ObservableObject {
         guard stage == .recording else { return }
         progress = .savingVideo
         processingStarted = ProcessInfo.processInfo.systemUptime
+        solveTicker?.cancel()
         stage = .finishing
         let current = scramble
         let activity = AsyncStream.makeStream(of: ReconstructionProgress.self, bufferingPolicy: .bufferingNewest(1))
@@ -145,9 +166,15 @@ private struct SolveScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Cube-Vision").font(.title.bold())
+                Text("Cube-Vision \(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))").font(.title.bold())
                 Text("Scramble with white on top and green in front.").font(.caption)
                 Text(model.scramble).font(.body.monospaced()).textSelection(.enabled)
+                if model.stage == .recording || model.stage == .finishing {
+                    // Media clock, not a wall clock: frozen frames freeze this timer too.
+                    TimelineView(.periodic(from: .now, by: 0.05)) { _ in
+                        Text("\(String(format: "%.1f", model.solveClockMs / 1000)) s").font(.body.monospacedDigit().bold())
+                    }.accessibilityLabel("Recording clock")
+                }
                 HStack {
                     Text("\(model.lens.rawValue) camera").font(.headline)
                     Spacer()
@@ -169,6 +196,8 @@ private struct SolveScreen: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { Task { await model.stop(interruption: true) } }
         }
+        .persistentSystemOverlays(.hidden)
+        .idleTimerDisabled(model.stage == .recording || model.stage == .finishing || model.stage == .starting || model.stage == .loading)
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.wasInterruptedNotification, object: model.camera.session)) { _ in
             Task { await model.stop(interruption: true) }
         }
@@ -219,7 +248,7 @@ private struct SolveScreen: View {
             Text("Last solve").font(.headline)
             Text(solve.scramble).font(.caption.monospaced())
             Text("\(report.moves.count) moves • \(report.postStopMs / 1000, specifier: "%.2f") s after Stop • \(report.observations) observations")
-            Text(report.backend + (report.replayedVideo ? " • video re-read" : " • processed during recording")).font(.caption)
+            Text(report.backend + (report.replayedVideo ? " • video re-read" : " • processed during recording") + " • v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))").font(.caption)
             if let penalty = report.penalty, penalty != "OK" { Text(penalty).font(.caption) }
             Button("Play saved video") { reviewing = true }
             Text(report.moves.map(\.move).joined(separator: " ")).font(.body.monospaced()).textSelection(.enabled)

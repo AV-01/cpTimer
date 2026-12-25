@@ -25,6 +25,7 @@ jobs:
       - name: Build offline resources
         run: |
           npm ci --no-audit --no-fund
+          pip install 'onnx>=1.20,<2'
           node native/ios/build-core.mjs
           node native/ios/prepare-models.mjs
           bash native/ios/prepare-ort.sh

@@ -215,6 +215,7 @@ final class CubePipeline: @unchecked Sendable {
         defer { if reader.status == .reading { reader.cancelReading() } }
         var first: Double?
         var previous = -Double.infinity
+        var lastSampleMs: Double?
         var lastUpdate = ProcessInfo.processInfo.systemUptime
         progress(.readingVideo(fraction: 0, frames: 0))
         while try autoreleasepool(invoking: {
@@ -224,15 +225,17 @@ final class CubePipeline: @unchecked Sendable {
             if first == nil { first = pts }
             let tMs = (pts - (first ?? pts)) * 1_000 + range.startMs
             if tMs > cutoff { return false }
-            // Use every distinct source presentation timestamp on the repair pass.
-            if tMs > previous {
-                try observe(pixels, tMs, runtime: runtime)
-                previous = tMs
-                let now = ProcessInfo.processInfo.systemUptime
-                if now - lastUpdate >= 0.25 {
-                    progress(.readingVideo(fraction: range.fraction(at: tMs), frames: frame))
-                    lastUpdate = now
-                }
+            // Repair pass samples at the tracker's 20 Hz design rate, not every
+            // camera PTS: live analysis used the same cadence.
+            guard tMs > previous else { return true }
+            if let last = lastSampleMs, tMs - last < 50 { return true }
+            lastSampleMs = tMs
+            try observe(pixels, tMs, runtime: runtime)
+            previous = tMs
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastUpdate >= 0.25 {
+                progress(.readingVideo(fraction: range.fraction(at: tMs), frames: frame))
+                lastUpdate = now
             }
             return true
         }) {}
