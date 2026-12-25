@@ -17,12 +17,15 @@ private struct SavedSolve: Codable {
 
 @MainActor
 private final class SolveController: ObservableObject {
-    enum Stage { case loading, ready, starting, recording, finishing, failed }
+    enum Stage { case loading, ready, switchingCamera, starting, recording, finishing, failed }
 
     @Published var stage = Stage.loading
     @Published var scramble = ""
     @Published var notice: String?
     @Published var saved: SavedSolve?
+    @Published private(set) var lens: SolveCamera.Lens = .rear
+    @Published private(set) var progress = ReconstructionProgress.savingVideo
+    @Published private(set) var processingStarted = 0.0
     @Published var top = "D"
     @Published var front = "B"
     let camera = SolveCamera()
@@ -45,7 +48,7 @@ private final class SolveController: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             scramble = try await pipeline.newScramble()
-            async let permission: Void = camera.configure()
+            async let permission: Void = camera.configure(lens: lens)
             async let models: Void = pipeline.prepare()
             _ = try await (permission, models)
             stage = .ready
@@ -56,6 +59,24 @@ private final class SolveController: ObservableObject {
         guard stage == .ready else { return }
         do { scramble = try await pipeline.newScramble(); notice = nil }
         catch { show(error) }
+    }
+
+    func flipCamera() async {
+        guard stage == .ready else { return }
+        stage = .switchingCamera
+        notice = nil
+        let next = lens.other
+        do {
+            try await camera.switchCamera(to: next)
+            lens = next
+            stage = .ready
+        } catch {
+            let failure = error
+            do {
+                try await camera.configure(lens: lens)
+                show(failure)
+            } catch { show(error, stage: .failed) }
+        }
     }
 
     func start() async {
@@ -74,8 +95,18 @@ private final class SolveController: ObservableObject {
     func stop(interruption: Bool = false) async {
         if interruption { interrupted = true }
         guard stage == .recording else { return }
+        progress = .savingVideo
+        processingStarted = ProcessInfo.processInfo.systemUptime
         stage = .finishing
         let current = scramble
+        let activity = AsyncStream.makeStream(of: ReconstructionProgress.self, bufferingPolicy: .bufferingNewest(1))
+        let updates = Task { @MainActor in
+            for await update in activity.stream { progress = update }
+        }
+        defer {
+            activity.continuation.finish()
+            updates.cancel()
+        }
         do {
             let clip = try await camera.stop()
             guard !interrupted else {
@@ -84,7 +115,12 @@ private final class SolveController: ObservableObject {
                 return
             }
             let report = try await pipeline.finish(scramble: current, stopMs: clip.stopMs, video: clip.url,
-                videoStartMs: clip.videoStartMs, top: top, front: front)
+                videoStartMs: clip.videoStartMs, top: top, front: front) { update in
+                    activity.continuation.yield(update)
+                }
+            activity.continuation.finish()
+            await updates.value
+            progress = .savingResult
             let result = SavedSolve(scramble: current, videoName: clip.url.lastPathComponent, report: report)
             try JSONEncoder().encode(result).write(to: folder.appendingPathComponent("latest.json"), options: .atomic)
             saved = result
@@ -112,18 +148,20 @@ private struct SolveScreen: View {
                 Text("Cube-Vision").font(.title.bold())
                 Text("Scramble with white on top and green in front.").font(.caption)
                 Text(model.scramble).font(.body.monospaced()).textSelection(.enabled)
-                CameraPreview(session: model.camera.session)
-                    .frame(height: 280).clipped().accessibilityLabel("Rear camera preview")
                 HStack {
-                    Picker("Solving top", selection: $model.top) {
-                        ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
+                    Text("\(model.lens.rawValue) camera").font(.headline)
+                    Spacer()
+                    Button("Switch to \(model.lens.other.rawValue.lowercased()) camera", systemImage: "arrow.triangle.2.circlepath.camera") {
+                        Task { await model.flipCamera() }
                     }
-                    Picker("Solving front", selection: $model.front) {
-                        ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                }.disabled(model.stage != .ready)
+                    .disabled(model.stage != .ready)
+                }
+                CameraPreview(session: model.camera.session)
+                    .id(model.lens)
+                    .frame(height: 280).clipped().accessibilityLabel("\(model.lens.rawValue) camera preview")
                 if let notice = model.notice { Text(notice).foregroundStyle(.red) }
                 controls
+                orientation
                 if let solve = model.saved { results(solve) }
             }.padding()
         }
@@ -142,6 +180,7 @@ private struct SolveScreen: View {
     @ViewBuilder private var controls: some View {
         switch model.stage {
         case .loading: ProgressView("Preparing camera and bundled models…")
+        case .switchingCamera: ProgressView("Switching camera…")
         case .ready:
             Button("Start recording") { Task { await model.start() } }
                 .buttonStyle(.borderedProminent).disabled(!model.orientationValid || model.scramble.isEmpty)
@@ -149,9 +188,28 @@ private struct SolveScreen: View {
             Text("Keep the scrambled cube in view before the first turn and briefly after Stop.").font(.caption)
         case .starting: ProgressView("Starting camera recording…")
         case .recording: Button("Stop and reconstruct") { Task { await model.stop() } }.buttonStyle(.borderedProminent)
-        case .finishing: ProgressView("Reconstructing on this iPhone…")
+        case .finishing: ReconstructionStatus(progress: model.progress, started: model.processingStarted)
         case .failed: Button("Retry setup") { Task { await model.load() } }
         }
+    }
+
+    private var orientation: some View {
+        DisclosureGroup("Cube orientation (optional)") {
+            Text("Only change this if you start solving with different colors facing up or toward you. It tells the app how to label the reconstructed turns.")
+                .font(.caption)
+            LabeledContent("Top face") {
+                Picker("Top face", selection: $model.top) {
+                    ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
+                }.labelsHidden()
+            }
+            LabeledContent("Face toward you") {
+                Picker("Face toward you", selection: $model.front) {
+                    ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
+                }.labelsHidden()
+            }
+            if !model.orientationValid { Text("Choose two adjacent faces.").font(.caption).foregroundStyle(.red) }
+        }
+        .disabled(model.stage != .ready)
     }
 
     private func results(_ solve: SavedSolve) -> some View {
@@ -183,6 +241,40 @@ private struct SolveScreen: View {
     }
 }
 
+private struct ReconstructionStatus: View {
+    let progress: ReconstructionProgress
+    let started: Double
+
+    private var label: String {
+        switch progress {
+        case .savingVideo: "Saving recording…"
+        case .checkingCapture: "Checking frames analyzed during recording…"
+        case .searchingLive: "Reconstructing from live analysis…"
+        case .searchingReplay: "Reconstructing from the saved recording…"
+        case .findingFrames, .readingVideo: "Reading the saved recording…"
+        case .thoroughSearch: "Trying a more thorough move search…"
+        case .savingResult: "Saving reconstruction and coaching…"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.headline)
+            if case let .readingVideo(fraction, frames) = progress {
+                ProgressView(value: fraction).accessibilityLabel("Video read")
+                Text("\(Int(fraction * 100))% of video read · \(frames) frames analyzed").font(.caption)
+            } else {
+                // Move search can retry. There's no useful percent complete.
+                ProgressView().accessibilityLabel(label)
+            }
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let seconds = max(0, Int(ProcessInfo.processInfo.systemUptime - started))
+                Text("\(seconds) s since Stop").font(.caption.monospacedDigit())
+            }
+        }
+    }
+}
+
 private struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
 
@@ -198,8 +290,6 @@ private struct CameraPreview: UIViewRepresentable {
         return surface
     }
     func updateUIView(_ surface: Surface, context: Context) {
-        if let connection = surface.preview.connection, connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90
-        }
+        if let connection = surface.preview.connection { SolveCamera.orientPortrait(connection) }
     }
 }

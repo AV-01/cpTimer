@@ -31,6 +31,28 @@ struct SolveReport: Codable, Sendable {
     let penalty: String?
 }
 
+enum ReconstructionProgress: Equatable, Sendable {
+    case savingVideo
+    case checkingCapture
+    case searchingLive
+    case findingFrames
+    case readingVideo(fraction: Double, frames: Int)
+    case searchingReplay
+    case thoroughSearch
+    case savingResult
+}
+
+/// A measure of media consumed, not a prediction of time left to reconstruct.
+struct VideoScanProgress {
+    let startMs: Double
+    let endMs: Double
+
+    func fraction(at timestampMs: Double) -> Double {
+        guard startMs.isFinite, endMs.isFinite, timestampMs.isFinite, endMs > startMs else { return 0 }
+        return min(1, max(0, (timestampMs - startMs) / (endMs - startMs)))
+    }
+}
+
 private struct CoreReport: Decodable {
     let moves: [SolveReport.Move]
     let phases: [SolveReport.Phase]
@@ -128,7 +150,9 @@ final class CubePipeline: @unchecked Sendable {
         }
     }
 
-    func finish(scramble: String, stopMs: Double, video: URL, videoStartMs: Double, top: String, front: String) async throws -> SolveReport {
+    func finish(scramble: String, stopMs: Double, video: URL, videoStartMs: Double, top: String, front: String,
+                progress: @escaping @Sendable (ReconstructionProgress) -> Void) async throws -> SolveReport {
+        progress(.checkingCapture)
         let stopHost = gate.withLock {
             accepting = false
             return lastCameraStamp.map { $0.host - ($0.mediaMs - stopMs) / 1_000 }
@@ -138,19 +162,28 @@ final class CubePipeline: @unchecked Sendable {
         if let report = try await work({ () throws -> SolveReport? in
             let runtime = try self.load()
             guard self.liveError == nil, try runtime.call("liveCoverage", [stopMs]).toBool() else { return nil }
+            progress(.searchingLive)
             return try self.solve(runtime, arguments, standard: false, replay: false, stopHost: stopHost)
         }) { return report }
 
+        progress(.findingFrames)
         let asset = AVURLAsset(url: video)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw PipelineError.video("No video track was recorded.")
         }
+        let cutoff = stopMs + 1_500
+        let timeRange = try? await track.load(.timeRange)
+        let durationMs = timeRange?.duration.seconds ?? 0
+        let endMs = durationMs.isFinite && durationMs > 0 ? videoStartMs + durationMs * 1_000 : cutoff
         return try await work {
             let runtime = try self.load()
-            try self.observeRecording(asset, track, startMs: videoStartMs, stopMs: stopMs, runtime: runtime)
+            try self.observeRecording(asset, track, range: .init(startMs: videoStartMs, endMs: min(endMs, cutoff)),
+                cutoff: cutoff, runtime: runtime, progress: progress)
+            progress(.searchingReplay)
             if let report = try self.solve(runtime, arguments, standard: false, replay: true, stopHost: stopHost) {
                 return report
             }
+            progress(.thoroughSearch)
             guard let report = try self.solve(runtime, arguments, standard: true, replay: true, stopHost: stopHost) else {
                 throw PipelineError.unsolved
             }
@@ -167,7 +200,8 @@ final class CubePipeline: @unchecked Sendable {
             replayedVideo: replay, penalty: result.penalty)
     }
 
-    private func observeRecording(_ asset: AVAsset, _ track: AVAssetTrack, startMs: Double, stopMs: Double, runtime: Runtime) throws {
+    private func observeRecording(_ asset: AVAsset, _ track: AVAssetTrack, range: VideoScanProgress, cutoff: Double,
+                                  runtime: Runtime, progress: (ReconstructionProgress) -> Void) throws {
         _ = try runtime.call("reset")
         frame = 0
         let reader = try AVAssetReader(asset: asset)
@@ -181,17 +215,24 @@ final class CubePipeline: @unchecked Sendable {
         defer { if reader.status == .reading { reader.cancelReading() } }
         var first: Double?
         var previous = -Double.infinity
+        var lastUpdate = ProcessInfo.processInfo.systemUptime
+        progress(.readingVideo(fraction: 0, frames: 0))
         while try autoreleasepool(invoking: {
             guard let sample = output.copyNextSampleBuffer() else { return false }
             let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             guard pts.isFinite, let pixels = CMSampleBufferGetImageBuffer(sample) else { return true }
             if first == nil { first = pts }
-            let tMs = (pts - (first ?? pts)) * 1_000 + startMs
-            if tMs > stopMs + 1_500 { return false }
+            let tMs = (pts - (first ?? pts)) * 1_000 + range.startMs
+            if tMs > cutoff { return false }
             // Use every distinct source presentation timestamp on the repair pass.
             if tMs > previous {
                 try observe(pixels, tMs, runtime: runtime)
                 previous = tMs
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastUpdate >= 0.25 {
+                    progress(.readingVideo(fraction: range.fraction(at: tMs), frames: frame))
+                    lastUpdate = now
+                }
             }
             return true
         }) {}

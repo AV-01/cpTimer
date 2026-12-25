@@ -24,6 +24,15 @@ final class CubeVisionTests: XCTestCase {
         }
     }
 
+    func testVideoScanProgressUsesElapsedMediaBetweenRecordingBounds() {
+        let replay = VideoScanProgress(startMs: 35, endMs: 4_035)
+        XCTAssertEqual(replay.fraction(at: 0), 0)
+        XCTAssertEqual(replay.fraction(at: 1_035), 0.25)
+        XCTAssertEqual(replay.fraction(at: 4_035), 1)
+        XCTAssertEqual(replay.fraction(at: 4_500), 1)
+        XCTAssertEqual(VideoScanProgress(startMs: 35, endMs: 35).fraction(at: 35), 0)
+    }
+
     func testBundledModelsProcessOneUnsolvableCameraFrame() throws {
         let (context, core) = try loadCore()
         let models = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("Models", isDirectory: true)

@@ -2,6 +2,13 @@ import AVFoundation
 import Foundation
 
 final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    enum Lens: String, Sendable {
+        case rear = "Rear", front = "Front"
+
+        var other: Self { self == .rear ? .front : .rear }
+        var position: AVCaptureDevice.Position { self == .rear ? .back : .front }
+    }
+
     struct Recording: Sendable {
         let url: URL
         let stopMs: Double
@@ -32,7 +39,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         }
     }
 
-    func configure() async throws {
+    func configure(lens: Lens) async throws {
         let allowed: Bool
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: allowed = true
@@ -41,13 +48,44 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         }
         guard allowed else { throw Self.error("Allow camera access in Settings to record a solve.") }
         try await work {
-            if !self.configured { try self.configureSession() }
+            if !self.configured { try self.configureSession(lens: lens) }
             if !self.session.isRunning { self.session.startRunning() }
-            guard self.session.isRunning else { throw Self.error("Could not start the rear camera.") }
+            guard self.session.isRunning else { throw Self.error("Could not start the camera.") }
         }
     }
 
-    private func configureSession() throws {
+    func switchCamera(to lens: Lens) async throws {
+        try await work {
+            guard self.take == nil, self.configured,
+                  let previous = self.session.inputs.first as? AVCaptureDeviceInput else {
+                throw Self.error("Switch the camera before starting a recording.")
+            }
+            guard previous.device.position != lens.position else { return }
+            // Make the input before touching the running session so a failure
+            // leaves the existing camera working.
+            let replacement = try Self.makeInput(lens)
+            self.session.beginConfiguration()
+            defer { self.session.commitConfiguration() }
+            self.session.removeInput(previous)
+            do {
+                try self.addInput(replacement, lens: lens)
+                try self.configureVideoConnection()
+            } catch {
+                if self.session.inputs.contains(replacement) { self.session.removeInput(replacement) }
+                do {
+                    try self.addInput(previous, lens: lens.other)
+                    try self.configureVideoConnection()
+                } catch {
+                    self.session.inputs.forEach(self.session.removeInput)
+                    self.session.removeOutput(self.output)
+                    self.configured = false
+                }
+                throw error
+            }
+        }
+    }
+
+    private func configureSession(lens: Lens) throws {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         // Roll back a failed setup so permission changes/retries can configure
@@ -58,23 +96,43 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                 session.outputs.forEach(session.removeOutput)
             }
         }
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
-            throw Self.error("No rear camera is available.")
-        }
-        let input = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(input) else { throw Self.error("Could not attach the rear camera.") }
-        session.addInput(input)
+        try addInput(Self.makeInput(lens), lens: lens)
         if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         output.alwaysDiscardsLateVideoFrames = true
         guard session.canAddOutput(output) else { throw Self.error("Could not attach the recording stream.") }
         session.addOutput(output)
+        try configureVideoConnection()
+        output.setSampleBufferDelegate(self, queue: queue)
+        configured = true
+    }
+
+    private static func makeInput(_ lens: Lens) throws -> AVCaptureDeviceInput {
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: lens.position) else {
+            throw error("The \(lens.rawValue.lowercased()) camera isn't available.")
+        }
+        return try AVCaptureDeviceInput(device: device)
+    }
+
+    private func addInput(_ input: AVCaptureDeviceInput, lens: Lens) throws {
+        guard session.canAddInput(input) else { throw Self.error("Could not attach the \(lens.rawValue.lowercased()) camera.") }
+        session.addInput(input)
+    }
+
+    static func orientPortrait(_ connection: AVCaptureConnection) {
+        if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
+        // Cube turns are handed. Don't let the front camera mirror the input.
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = false
+        }
+    }
+
+    private func configureVideoConnection() throws {
         guard let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) else {
             throw Self.error("Portrait recording is unavailable for this camera format.")
         }
-        connection.videoRotationAngle = 90
-        output.setSampleBufferDelegate(self, queue: queue)
-        configured = true
+        Self.orientPortrait(connection)
     }
 
     func begin(url: URL, offer: @escaping (CVPixelBuffer, Double) -> Void) async throws {

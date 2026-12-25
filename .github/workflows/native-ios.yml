@@ -14,11 +14,7 @@ concurrency:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +54,7 @@ jobs:
           tar -czf "$RUNNER_TEMP/CubeVision-device-app.tar.gz" -C "$RUNNER_TEMP/unsigned" CubeVision.app
       - uses: actions/upload-artifact@v4
         with:
-          name: CubeVision-device-app-${{ matrix.runner }}
+          name: CubeVision-device-app
           path: ${{ runner.temp }}/CubeVision-device-app.tar.gz
           if-no-files-found: error
           retention-days: 7
@@ -71,10 +67,25 @@ jobs:
           xcodebuild -workspace CubeVision.xcworkspace -scheme CubeVision -configuration Release \
             -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
             -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES test | tee "$RUNNER_TEMP/iphone-simulator.log"
+      - name: Capture the simulator app screen
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')
+          xcrun simctl bootstatus "$device" -b
+          app="$RUNNER_TEMP/CubeVisionSimulator/Build/Products/Release-iphonesimulator/CubeVision.app"
+          xcrun simctl install "$device" "$app"
+          xcrun simctl privacy "$device" grant camera com.cptimer.cubevision || true
+          xcrun simctl launch "$device" com.cptimer.cubevision
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/CubeVision-screen.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CubeVision-simulator-screen
+          path: ${{ runner.temp }}/CubeVision-screen.png
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: CubeVision-diagnostics-${{ matrix.runner }}
+          name: CubeVision-diagnostics
           path: ${{ runner.temp }}/iphone-*.log
           if-no-files-found: ignore
           retention-days: 7
