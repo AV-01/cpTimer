@@ -88,6 +88,14 @@ cached replay and UI must pass before packaging. Physical-device latency,
 general accuracy and sustained thermal behavior remain separate acceptance
 gates, not simulator claims.
 
+A Linux Node/V8 replay of 484 **cached** labeled observations took 1.42 s for
+search plus state verification, matched the independent 77-move canonical BLE
+sequence, and verified all 97 displayed states for its 96 timeline tokens
+(including rotations). Stop was estimated at 47,024.86 ms using the fixture's
+published BLE/video clock fit; the final movie PTS includes post-stop movement
+and is not Stop. This checks decoder/CFOP/replay compatibility, **not new video
+inference, optical-flow accuracy, WebKit speed or iPhone end-to-end latency**.
+
 ## 1. Baselines and scope
 
 | User-reported run | Timeline moves | Total | Read | Solve | Read share |

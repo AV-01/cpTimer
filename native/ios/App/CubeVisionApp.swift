@@ -84,7 +84,7 @@ private final class SolveController: ObservableObject {
     }
     var savedVideo: URL? { saved.map { folder.appendingPathComponent($0.videoName) } }
     var captureVideo: URL? {
-        guard let capture else { return nil }
+        guard let capture, capture.stopMs != nil else { return nil }
         let url = folder.appendingPathComponent(capture.videoName)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
@@ -499,7 +499,7 @@ private struct SolveScreen: View {
                     Picker("Top face", selection: $model.top) {
                         ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
                     }
-                    Picker("Face toward you", selection: $model.front) {
+                    Picker("Face toward camera", selection: $model.front) {
                         ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
                     }
                     if !model.orientationValid { Text("Choose adjacent faces.").foregroundStyle(.red) }
@@ -544,8 +544,8 @@ private struct SolveScreen: View {
 
 private func phaseColor(_ label: String) -> Color {
     if label == "Cross" { return .white }
-    if label == "OLL" { return .yellow }
-    if label == "PLL" || label == "AUF" { return .red }
+    if ["OLL", "EOLL", "OCLL"].contains(label) { return .yellow }
+    if label.contains("PLL") || label == "AUF" { return .red }
     return .blue
 }
 

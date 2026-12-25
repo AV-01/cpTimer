@@ -4,7 +4,7 @@ import XCTest
 
 final class CoreRuntimeTests: XCTestCase {
     @MainActor
-    func testBundledWorkerCreatesScrambleWithoutNetworkResources() async throws {
+    func testBundledWorkerCreatesLegalScrambleInSecureLocalDocument() async throws {
         let runtime = try await CoreRuntime.make()
         let scramble = try await runtime.call("scramble")
         let moves = scramble.split(separator: " ")
@@ -14,9 +14,21 @@ final class CoreRuntimeTests: XCTestCase {
             if index > 0 { XCTAssertNotEqual(move.first, moves[index - 1].first) }
         }
         let environment = try JSONSerialization.jsonObject(with: Data(try await runtime.call("__runtime").utf8)) as? [String: Any]
-        XCTAssertEqual(environment?["networkRequired"] as? Bool, false)
         XCTAssertEqual(environment?["secureContext"] as? Bool, true)
-        // A CSP fetch refusal is not used as evidence for airplane-mode performance.
+    }
+
+    @MainActor
+    func testWorkerResourcePolicyBlocksFetchWithoutUsingTheNetwork() async throws {
+        let runtime = try await CoreRuntime.make(source: """
+        globalThis.CubeCore = { async resourceBlocked() {
+          try { await fetch('data:text/plain,offline-probe'); return false; }
+          catch { return true; }
+        }};
+        """)
+        let blocked = try await runtime.call("resourceBlocked")
+        XCTAssertEqual(blocked, "true", "The worker must inherit the document's connect-src policy.")
+        // A local data URL would work without CSP. This checks resource policy,
+        // not airplane-mode behavior or physical-phone throughput.
     }
 
     @MainActor

@@ -28,8 +28,8 @@ final class SparseOpticalFlowTests: XCTestCase {
     }
 
     private func features() -> [FlowFeature] {
-        centers.enumerated().map { index, center in
-            FlowFeature(x: Double(center.0), y: Double(center.1), confidence: 0.9, color: "R", kind: index)
+        centers.map { center in
+            FlowFeature(x: Double(center.0), y: Double(center.1), confidence: 0.9, color: "R", kind: nil)
         }
     }
 
@@ -50,7 +50,6 @@ final class SparseOpticalFlowTests: XCTestCase {
             XCTAssertEqual(actual.x, expected.x + 4, accuracy: 0.7)
             XCTAssertEqual(actual.y, expected.y - 3, accuracy: 0.7)
             XCTAssertEqual(actual.color, "R")
-            XCTAssertEqual(actual.kind, expected.kind)
         }
     }
 
@@ -62,7 +61,7 @@ final class SparseOpticalFlowTests: XCTestCase {
         let result = flow.track(rgba: frame(missing: 0))
         XCTAssertFalse(result.accepted)
         XCTAssertEqual(result.features.count, 1)
-        XCTAssertEqual(result.features.first?.kind, 1)
+        XCTAssertEqual(result.features.first?.x ?? -1, 96, accuracy: 0.2)
         XCTAssertEqual(result.trackedFraction, 1.0 / 3.0, accuracy: 0.001)
     }
 
@@ -70,7 +69,7 @@ final class SparseOpticalFlowTests: XCTestCase {
         let flow = SparseOpticalFlow()
         flow.seed(rgba: frame(), features: features())
         let result = flow.track(rgba: frame(recolor: 1))
-        XCTAssertFalse(result.features.contains { $0.kind == 1 })
+        XCTAssertFalse(result.features.contains { abs($0.x - 96) < 20 })
         XCTAssertEqual(result.features.count, 2)
         XCTAssertEqual(result.trackedFraction, 2.0 / 3.0, accuracy: 0.001)
     }

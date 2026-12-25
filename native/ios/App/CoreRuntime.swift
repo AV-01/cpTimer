@@ -38,7 +38,7 @@ final class CoreRuntime: NSObject, WKNavigationDelegate {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addUserScript(WKUserScript(source: bootstrap,
-            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         webView = WKWebView(frame: Self.surface.bounds, configuration: configuration)
         super.init()
         webView.navigationDelegate = self
@@ -67,14 +67,17 @@ final class CoreRuntime: NSObject, WKNavigationDelegate {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 pending[id] = continuation
-                webView.callAsyncJavaScript("return await globalThis.CubeHost.call(method, args);",
-                    arguments: ["method": method, "args": arguments], in: nil, contentWorld: .page) { [weak self] result in
-                    guard let self, let waiting = self.pending.removeValue(forKey: id) else { return }
-                    switch result {
-                    case let .success(value):
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    do {
+                        let value = try await self.webView.callAsyncJavaScript(
+                            "return await globalThis.CubeHost.call(method, args);",
+                            arguments: ["method": method, "args": arguments], in: nil, contentWorld: .page)
+                        guard let waiting = self.pending.removeValue(forKey: id) else { return }
                         if let text = value as? String { waiting.resume(returning: text) }
                         else { waiting.resume(throwing: Self.failure("The worker returned an invalid response for \(method).")) }
-                    case let .failure(error):
+                    } catch {
+                        guard let waiting = self.pending.removeValue(forKey: id) else { return }
                         let native = error as NSError
                         let message = native.userInfo["WKJavaScriptExceptionMessage"] as? String ?? native.localizedDescription
                         let failure = NSError(domain: "CubeVision.WebCore", code: native.code,
