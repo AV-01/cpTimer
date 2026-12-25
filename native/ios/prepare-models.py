@@ -1,44 +1,67 @@
-"""Bake the pinned fp16 detector to the one shape the native app uses.
+"""Export the pinned fp32 checkpoints as static Apple ML Programs.
 
-Core ML's execution provider wants static input shapes. The upstream fp16
-checkpoint carries symbolic height/width/anchors; the app always runs one
-640x640 image at a time. Nothing here changes weights or operators, only the
-declared input/output dimensions and (for the fp16 export) node ordering.
+Conversion is a build step, never a download or compiler dependency on the phone.
+Float32 input/output keeps cpTimer's preprocessing/tensor contract unchanged;
+Core ML uses fp16 weights and internal arithmetic where supported. Parity cases
+are checked on Apple's runtime in CI before any device artifact is delivered.
 """
-import sys
+import argparse
+import json
+from pathlib import Path
+import warnings
 
+import coremltools as ct
+import numpy as np
 import onnx
-from onnx.tools import update_model_dims
+from onnx2torch import convert
+import onnxruntime as ort
+import torch
 
 
-def topological_order(graph):
-    available = {value.name for value in graph.input} | {value.name for value in graph.initializer}
-    pending = list(graph.node)
-    ordered = []
-    while pending:
-        rest = []
-        progress = False
-        for node in pending:
-            if node.op_type == "Constant" or all(name in available or name == "" for name in node.input):
-                ordered.append(node)
-                available.update(name for name in node.output if name)
-                progress = True
-            else:
-                rest.append(node)
-        if not progress:
-            raise RuntimeError("ONNX graph contains a cycle or an unknown input")
-        pending = rest
-    graph.ClearField("node")
-    graph.node.extend(ordered)
+def convert_model(source: Path, destination: Path, edge: int):
+    graph = onnx.load(source)
+    model = convert(graph).eval()
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 3
+    reference = ort.InferenceSession(str(source), options, providers=["CPUExecutionProvider"])
+    examples = []
+    for case in (0, 1):
+        if case == 0:
+            image = np.zeros((1, 3, edge, edge), dtype=np.float32)
+        else:
+            # Nonuniform synthetic pixels catch RGB/layout, resize, reshape,
+            # coordinate and keypoint output errors without sharing user video.
+            grid = np.arange(edge * edge, dtype=np.float32).reshape(edge, edge)
+            image = np.stack([np.remainder(grid * k, 251) / 250 for k in (1, 3, 7)])[None]
+        with torch.no_grad():
+            actual = model(torch.from_numpy(image)).numpy()
+        expected = reference.run(None, {"images": image})[0]
+        np.testing.assert_allclose(actual, expected, atol=0.03, rtol=0.003,
+                                   err_msg=f"PyTorch bridge parity: {source.name} case {case}")
+        examples.append({"edge": edge, "case": case, "dims": list(expected.shape),
+                         "output": expected.ravel().tolist()})
+    with torch.no_grad(), warnings.catch_warnings():
+        warnings.simplefilter("ignore", torch.jit.TracerWarning)
+        traced = torch.jit.trace(model, torch.zeros(1, 3, edge, edge), check_trace=False)
+    apple = ct.convert(traced,
+        inputs=[ct.TensorType(name="images", shape=(1, 3, edge, edge), dtype=np.float32)],
+        outputs=[ct.TensorType(name="output0", dtype=np.float32)],
+        minimum_deployment_target=ct.target.iOS17,
+        compute_precision=ct.precision.FLOAT16, convert_to="mlprogram", skip_model_load=True)
+    apple.author = "cpTimer native build, derived from the pinned magic-stew checkpoint"
+    apple.short_description = "Cube detector/keypoints, static float32 tensor interface with fp16 compute"
+    apple.save(str(destination))
+    return examples
 
 
-source, target = sys.argv[1:3]
-model = onnx.load(source, load_external_data=False)
-topological_order(model.graph)
-model = update_model_dims.update_inputs_outputs_dims(
-    model,
-    {"images": [1, 3, 640, 640]},
-    {"output0": [1, 5, 8400]},
-)
-onnx.save(model, target)
-print(f"static detector baked to 1x3x640x640 -> {target}")
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    args.destination.mkdir(parents=True, exist_ok=True)
+    torch.set_num_threads(3)
+    parity = []
+    for name, edge in (("cube-bbox-640", 640), ("cube-pose-256", 256)):
+        parity.extend(convert_model(args.source / (name + ".onnx"), args.destination / (name + ".mlpackage"), edge))
+    (args.destination / "parity.json").write_text(json.dumps(parity))

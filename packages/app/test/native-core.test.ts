@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { SOLVED_FACELETS, WCA_SCHEME, type Face, type FrameObservation, type ViewSide } from '@cube/contracts';
 import { applyMoves, invertAlg, parseAlg, formatAlg } from '@cube/engine';
-import { CubeCore, reconstruct, summarizeSolve } from '../../../native/ios/core.js';
+import { CubeCore, reconstruct, reconstructionDiagnostics, summarizeSolve } from '../../../native/ios/core.js';
 import cfop from '../../engine/test/fixtures/cfop-solves.json';
 
 const sides: ViewSide[] = ['up', 'right', 'front'];
@@ -24,7 +24,62 @@ it('reports the observed solve and rejects absent or inconsistent evidence', () 
     { move: "z'", startMs: -1, endMs: -1 }, { move: "U'", startMs: 120, endMs: 200 },
   ]);
   expect(reconstruct([], options)).toBeNull();
+  expect(reconstruct([reading(0, SOLVED_FACELETS), reading(100, SOLVED_FACELETS),
+    reading(200, SOLVED_FACELETS), reading(300, SOLVED_FACELETS)], options)).toBeNull();
   expect(reconstruct([reading(0, scrambled), reading(100, scrambled), reading(200, scrambled), reading(300, scrambled)], options)).toBeNull();
+});
+
+it('keeps a witnessed solved finish when the cube is set down before Stop', () => {
+  const scrambled = applyMoves(SOLVED_FACELETS, parseAlg('R'));
+  const frames = [reading(0, scrambled), reading(100, scrambled), reading(200, SOLVED_FACELETS),
+    reading(300, SOLVED_FACELETS), { frame: 8, tMs: 800, cubeFound: false, sides: [] } satisfies FrameObservation];
+  const result = reconstruct(frames, { scramble: 'R', stopMs: 1200, preset: 'fast',
+    orientation: { top: 'U', front: 'F' } });
+  expect(result?.totalMs).toBe(1200);
+  expect(result?.moves.at(-1)?.endMs).toBe(200);
+});
+
+it('does not revoke a verified timed finish when the cube is moved after Stop', () => {
+  const scrambled = applyMoves(SOLVED_FACELETS, parseAlg('R'));
+  const result = reconstruct([reading(0, scrambled), reading(100, scrambled),
+    reading(200, SOLVED_FACELETS), reading(300, SOLVED_FACELETS),
+    { ...reading(900, scrambled), midTurn: true }], {
+    scramble: 'R', stopMs: 500, preset: 'fast', orientation: { top: 'U', front: 'F' },
+  });
+  expect(result?.moves.at(-1)?.endMs).toBe(200);
+});
+
+it('uses camera-slot colors and accepts one face only when it witnesses the final turn', () => {
+  const scrambled = applyMoves(SOLVED_FACELETS, parseAlg('R'));
+  const options = { scramble: 'R', stopMs: 500, preset: 'fast' as const, orientation: { top: 'U', front: 'F' } };
+  const oneFace = (tMs: number, side: ViewSide) => ({
+    ...reading(tMs, SOLVED_FACELETS), sides: reading(tMs, SOLVED_FACELETS).sides.filter(s => s.side === side),
+  });
+  // R changes the visible front column, but its own right face stays uniform.
+  expect(reconstruct([reading(0, scrambled), reading(100, scrambled), oneFace(200, 'front'),
+    oneFace(300, 'front')], options)).not.toBeNull();
+  expect(reconstruct([reading(0, scrambled), reading(100, scrambled), oneFace(200, 'right'),
+    oneFace(300, 'right')], options)).toBeNull();
+});
+
+it('revokes old solved evidence after a later observed turn or contradiction', () => {
+  const scrambled = applyMoves(SOLVED_FACELETS, parseAlg('R'));
+  const frames = [reading(0, scrambled), reading(100, scrambled), reading(200, SOLVED_FACELETS),
+    reading(300, SOLVED_FACELETS)];
+  const options = { scramble: 'R', stopMs: 1000, preset: 'fast' as const, orientation: { top: 'U', front: 'F' } };
+  expect(reconstruct([...frames, { ...reading(600, SOLVED_FACELETS), midTurn: true }], options)).toBeNull();
+  expect(reconstruct([...frames, reading(600, scrambled)], options)).toBeNull();
+  expect(reconstruct([reading(200, SOLVED_FACELETS), reading(200, SOLVED_FACELETS)], options)).toBeNull();
+});
+
+it('exports solve-relative missing-capture and finish evidence without running a search', () => {
+  const report = reconstructionDiagnostics([
+    { frame: 0, tMs: 40, cubeFound: false, sides: [] },
+    reading(500, SOLVED_FACELETS), reading(600, SOLVED_FACELETS),
+  ], 1200);
+  expect(report).toMatchObject({ frames: 3, cubeFoundFrames: 2, stickerFrames: 2,
+    firstMs: 40, lastMs: 600, maxGapMs: 460, stopMs: 1200,
+    finish: { confirmed: true, firstMs: 500, lastMs: 600, confirmations: 2 } });
 });
 
 it('keeps named CFOP stages and measured coaching feedback from the existing engine', () => {

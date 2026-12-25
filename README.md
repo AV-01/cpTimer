@@ -44,8 +44,30 @@ but not sufficient.
    truth under occlusion.
 
 [Research and go/no-go criteria](gpt_research.md) contains the stage budgets,
-Chromium diagnosis, architecture ranking and standalone native app scope. This
-round does not build the native app or modify the PWA pipeline.
+Chromium diagnosis, architecture ranking and standalone native app scope. It
+predates the native implementation below; the PWA remains separate.
+
+## Native iPhone app
+
+`native/cube-vision` contains the sideloadable SwiftUI app. Native **1.2.0 (4)**
+uses bundled, ahead-of-time compiled Apple Core ML models, not the ONNX Runtime
+execution-provider bridge. The prior native release's `MLComputeUnits="All"`
+was invalid for its pinned ORT version (`"ALL"` was required), allowing CPU
+fallback before inference. The new path requests ANE/GPU through Apple's typed
+API and tries GPU policy on initialization failure; it does not silently start
+a slow ONNX CPU session. Allowed compute units are not measured chip placement.
+
+The app records locally, preserves the original solve video, and computes moves,
+CFOP splits and deterministic coaching offline. Failure reports and original
+recordings can be shared explicitly or retrieved in Files. A rejection means
+the evidence/search did not verify the sequence, not that the user scrambled
+incorrectly. Sub-10-second real-iPhone reconstruction is not yet established.
+
+The `Native iPhone device build` workflow exports the pinned checkpoints,
+compares raw model outputs, compiles the Apple models and builds/tests with
+Xcode. Its `CubeVision-IPA` artifact is unsigned for local signing in iloader;
+no Apple Account credentials enter CI. Simulator tests verify the Apple runtime
+and replay behavior, not a physical phone's ANE performance or camera.
 
 ## Current primary implementation
 

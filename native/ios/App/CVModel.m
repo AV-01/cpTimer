@@ -1,7 +1,6 @@
 #import "CVModel.h"
+#import <CoreML/CoreML.h>
 #import <TargetConditionals.h>
-#import <onnxruntime-objc/onnxruntime.h>
-#import <onnxruntime-objc/ort_coreml_execution_provider.h>
 
 static void ModelError(NSError **error, NSString *message) {
     if (error) *error = [NSError errorWithDomain:@"CubeVision.Inference" code:1
@@ -9,112 +8,122 @@ static void ModelError(NSError **error, NSString *message) {
 }
 
 @implementation CVCubeTensor {
-    // ORT's tensorData view does not own the underlying storage.
-    ORTValue *_owner;
+    MLMultiArray *_owner;
 }
 
-- (instancetype)initWithValue:(ORTValue *)value error:(NSError **)error {
+- (instancetype)initWithArray:(MLMultiArray *)array error:(NSError **)error {
     self = [super init];
     if (!self) return nil;
-    ORTTensorTypeAndShapeInfo *info = [value tensorTypeAndShapeInfoWithError:error];
-    if (!info) return nil;
-    if (info.elementType != ORTTensorElementDataTypeFloat) {
-        ModelError(error, @"The cube model returned a non-float output.");
+    if (array.dataType != MLMultiArrayDataTypeFloat32) {
+        ModelError(error, @"The compiled cube model must return float32 output.");
         return nil;
     }
-    _data = [value tensorDataWithError:error];
-    if (!_data) return nil;
-    _dims = info.shape;
-    _owner = value;
+    _dims = array.shape;
+    NSInteger stride = 1;
+    BOOL contiguous = YES;
+    for (NSInteger i = array.shape.count - 1; i >= 0; --i) {
+        if (array.shape[i].integerValue > 1 && array.strides[i].integerValue != stride) contiguous = NO;
+        stride *= array.shape[i].integerValue;
+    }
+    _owner = array;
+    if (contiguous) {
+        _data = [NSData dataWithBytesNoCopy:array.dataPointer length:array.count * sizeof(float) freeWhenDone:NO];
+    } else {
+        // Core ML may use padded storage even for a contiguous logical tensor.
+        NSMutableData *packed = [NSMutableData dataWithLength:array.count * sizeof(float)];
+        float *dest = packed.mutableBytes;
+        for (NSInteger i = 0; i < array.count; ++i) dest[i] = array[i].floatValue;
+        _data = packed;
+    }
     return self;
 }
 @end
 
 @implementation CVCubeModel {
-    ORTSession *_session;
-    NSMutableData *_buffer;
-    NSDictionary<NSString *, ORTValue *> *_inputs;
-    NSString *_outputName;
-    NSSet<NSString *> *_outputNames;
+    MLModel *_model;
+    MLMultiArray *_input;
+    MLDictionaryFeatureProvider *_features;
+    MLPredictionOptions *_predictionOptions;
     NSString *_backendDescription;
+    NSString *_diagnostics;
+    NSUInteger _byteCount;
 }
 
-- (instancetype)initWithModelPath:(NSString *)path edge:(NSInteger)edge coreML:(BOOL)coreML error:(NSError **)error {
+- (instancetype)initWithModelPath:(NSString *)path edge:(NSInteger)edge error:(NSError **)error {
     self = [super init];
     if (!self) return nil;
-    ORTEnv *environment = [[ORTEnv alloc] initWithLoggingLevel:ORTLoggingLevelError error:error];
-    ORTSessionOptions *options = [[ORTSessionOptions alloc] initWithError:error];
-    if (!environment || !options) return nil;
-    if (![options setIntraOpNumThreads:3 error:error] ||
-        ![options setGraphOptimizationLevel:ORTGraphOptimizationLevelAll error:error]) return nil;
+    _byteCount = 3 * edge * edge * sizeof(float);
+    _input = [[MLMultiArray alloc] initWithShape:@[@1, @3, @(edge), @(edge)]
+                                      dataType:MLMultiArrayDataTypeFloat32 error:error];
+    if (!_input) return nil;
+    memset(_input.dataPointer, 0, _byteCount);
+    _features = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"images": _input} error:error];
+    if (!_features) return nil;
+    _predictionOptions = [MLPredictionOptions new];
+    NSMutableArray<NSString *> *attempts = [NSMutableArray new];
+    NSArray<NSNumber *> *policies;
 #if TARGET_OS_SIMULATOR
-    // The simulator's Core ML EP is not the phone's ANE/GPU path and can make
-    // CI slow or nondeterministic; exercise the CPU fallback there.
-    coreML = NO;
+    // CPU testing here is explicit. A simulator cannot verify phone placement.
+    policies = @[@(MLComputeUnitsCPUOnly)];
+#else
+    policies = @[@(MLComputeUnitsAll), @(MLComputeUnitsCPUAndGPU)];
 #endif
-    if (coreML) {
-        if (!ORTIsCoreMLExecutionProviderAvailable()) {
-            ModelError(error, @"This runtime does not provide Core ML.");
-            return nil;
+    NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
+    for (NSNumber *policy in policies) {
+        MLModelConfiguration *configuration = [MLModelConfiguration new];
+        configuration.computeUnits = policy.integerValue;
+        NSError *failure = nil;
+        CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+        _model = [MLModel modelWithContentsOfURL:url configuration:configuration error:&failure];
+        if (_model) {
+            MLFeatureDescription *input = _model.modelDescription.inputDescriptionsByName[@"images"];
+            MLFeatureDescription *output = _model.modelDescription.outputDescriptionsByName[@"output0"];
+            if (![input.multiArrayConstraint.shape isEqual:_input.shape] || !output ||
+                output.multiArrayConstraint.dataType != MLMultiArrayDataTypeFloat32) {
+                ModelError(&failure, @"The compiled cube model does not match the versioned tensor interface.");
+            } else if ([self predict:&failure]) {
+                double warmupMs = (CFAbsoluteTimeGetCurrent() - start) * 1000;
+#if TARGET_OS_SIMULATOR
+                _backendDescription = @"Apple Core ML (simulator CPU)";
+#else
+                _backendDescription = policy.integerValue == MLComputeUnitsAll
+                    ? @"Apple Core ML (ANE/GPU allowed)" : @"Apple Core ML (GPU allowed)";
+#endif
+                [attempts addObject:[NSString stringWithFormat:@"Loaded and predicted %@, computeUnits=%ld, warmup=%.1fms. Core ML selects per-op hardware; this label is a policy, not a measured ANE assignment.",
+                    url.lastPathComponent, (long)configuration.computeUnits, warmupMs]];
+                _diagnostics = [attempts componentsJoinedByString:@"\n"];
+                return self;
+            }
         }
-        // Version the cache directory: ORT's CoreML cache key does not hash
-        // the model weights, so a new app version must not reuse old compiled
-        // graphs if a checkpoint changes.
-        NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
-        NSString *version = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"dev";
-        NSString *cache = [cacheRoot stringByAppendingPathComponent:
-            [NSString stringWithFormat:@"CoreMLCache-%@-%ld", version, (long)edge]];
-        [[NSFileManager defaultManager] createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
-        if (![options appendCoreMLExecutionProviderWithOptionsV2:@{
-            @"ModelFormat": @"MLProgram",
-            @"MLComputeUnits": @"All",
-            @"RequireStaticInputShapes": @"1",
-            @"ModelCacheDirectory": cache,
-        } error:error]) return nil;
+        [attempts addObject:[NSString stringWithFormat:@"computeUnits=%ld: %@", (long)policy.integerValue,
+            failure.description ?: @"Core ML did not return a model or an output."]];
+        _model = nil;
     }
-    _session = [[ORTSession alloc] initWithEnv:environment modelPath:path sessionOptions:options error:error];
-    if (!_session) return nil;
-    NSArray<NSString *> *inputs = [_session inputNamesWithError:error];
-    if (!inputs) return nil;
-    NSArray<NSString *> *outputs = [_session outputNamesWithError:error];
-    if (!outputs) return nil;
-    if (inputs.count != 1 || outputs.count != 1) {
-        ModelError(error, @"The cube checkpoint does not match the expected model interface.");
-        return nil;
-    }
-    _outputName = outputs.firstObject;
-    _outputNames = [NSSet setWithObject:_outputName];
-    _buffer = [NSMutableData dataWithLength:3 * edge * edge * sizeof(float)];
-    ORTValue *input = [[ORTValue alloc] initWithTensorData:_buffer elementType:ORTTensorElementDataTypeFloat
-                                                   shape:@[@1, @3, @(edge), @(edge)] error:error];
-    if (!input) return nil;
-    _inputs = @{inputs.firstObject: input};
-    // Compile/warm the chosen provider before starting capture.
-    if (![self predict:error]) return nil;
-    _backendDescription = coreML ? @"Core ML EP" : @"CPU";
-    return self;
+    ModelError(error, [NSString stringWithFormat:@"Could not initialize the compiled %@ cube model. No slow ONNX/CPU fallback was started.\n%@",
+        edge == 640 ? @"detector" : @"pose", [attempts componentsJoinedByString:@"\n"]]);
+    return nil;
 }
 
 - (NSString *)backendDescription { return _backendDescription; }
+- (NSString *)diagnostics { return _diagnostics; }
 
 - (CVCubeTensor *)predict:(NSError **)error {
-    NSDictionary<NSString *, ORTValue *> *results = [_session runWithInputs:_inputs outputNames:_outputNames
-                                                                  runOptions:nil error:error];
-    if (!results) return nil;
-    ORTValue *value = results[_outputName];
-    if (!value) {
-        ModelError(error, @"The cube model returned no output.");
+    id<MLFeatureProvider> result = [_model predictionFromFeatures:_features options:_predictionOptions error:error];
+    if (!result) return nil;
+    MLMultiArray *array = [result featureValueForName:@"output0"].multiArrayValue;
+    if (!array) {
+        ModelError(error, @"The compiled cube model returned no output0 tensor.");
         return nil;
     }
-    return [[CVCubeTensor alloc] initWithValue:value error:error];
+    return [[CVCubeTensor alloc] initWithArray:array error:error];
 }
 
 - (CVCubeTensor *)runWithBytes:(const void *)bytes count:(NSUInteger)count error:(NSError **)error {
-    if (count != _buffer.length) {
+    if (count != _byteCount) {
         ModelError(error, @"Wrong cube model input tensor size.");
         return nil;
     }
-    memcpy(_buffer.mutableBytes, bytes, count);
+    memcpy(_input.dataPointer, bytes, count);
     return [self predict:error];
 }
 @end

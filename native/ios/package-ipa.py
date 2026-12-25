@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the device build and local assets for signing on the user's computer."""
+"""Package an unsigned iPhone device build for signing locally with iloader."""
 import argparse
 import os
 import plistlib
@@ -26,12 +26,12 @@ def iphone_executable(path):
         if size < 8 or offset + size > len(commands):
             return False
         if kind == 0x32 and size >= 24:
-            return struct.unpack_from('<I', commands, offset + 8)[0] == 2  # iOS, not Simulator
+            return struct.unpack_from('<I', commands, offset + 8)[0] == 2
         offset += size
     return False
 
 
-def package(app, models, output):
+def package(app, output):
     with (app / 'Info.plist').open('rb') as handle:
         info = plistlib.load(handle)
     if (info.get('CFBundleIdentifier') != 'com.cptimer.cubevision'
@@ -39,11 +39,12 @@ def package(app, models, output):
         raise ValueError('Expected an arm64 iPhone Cube-Vision device build')
     if not (app / 'CubeCore.js').is_file():
         raise ValueError('The device build is missing CubeCore.js')
-    model_files = [models / name for name in ('cube-bbox-640.onnx', 'cube-pose-256.onnx')]
-    if not all(path.is_file() and path.stat().st_size > 0 for path in model_files):
-        raise ValueError('Both pinned ONNX models must be staged locally first')
-    if (app / 'Models').exists():
-        raise ValueError('Use the model-free device build; models are added only during local packaging')
+    for name in ('cube-bbox-640.mlmodelc', 'cube-pose-256.mlmodelc'):
+        directory = app / 'Models' / name
+        if not directory.is_dir() or not any(path.is_file() and path.stat().st_size > 0 for path in directory.rglob('*')):
+            raise ValueError(f'The device build is missing the compiled Apple model: {name}')
+    if any(app.rglob('*.onnx')):
+        raise ValueError('This release must not include the obsolete ONNX/CPU fallback')
 
     top = f'Payload/{app.name}'
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -53,14 +54,12 @@ def package(app, models, output):
             for path in sorted(app.rglob('*')):
                 dest = f'{top}/{path.relative_to(app).as_posix()}'
                 if path.is_symlink():
-                    info = ZipInfo(dest)
-                    info.create_system = 3
-                    info.external_attr = (stat.S_IFLNK | 0o777) << 16
-                    ipa.writestr(info, os.readlink(path))
+                    item = ZipInfo(dest)
+                    item.create_system = 3
+                    item.external_attr = (stat.S_IFLNK | 0o777) << 16
+                    ipa.writestr(item, os.readlink(path))
                 elif path.is_file():
                     ipa.write(path, dest)
-            for path in model_files:
-                ipa.write(path, f'{top}/Models/{path.name}')
         with ZipFile(tmp) as ipa:
             if invalid := ipa.testzip():
                 raise ValueError(f'Corrupt IPA member: {invalid}')
@@ -72,7 +71,6 @@ def package(app, models, output):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('app', type=Path)
-    parser.add_argument('models', type=Path)
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
-    package(args.app, args.models, args.output)
+    package(args.app, args.output)

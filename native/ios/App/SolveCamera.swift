@@ -9,10 +9,25 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         var position: AVCaptureDevice.Position { self == .rear ? .back : .front }
     }
 
+    struct Diagnostics: Codable, Sendable {
+        var receivedFrames = 0
+        var recordedFrames = 0
+        var captureDrops = 0
+        var captureDropReasons: [String: Int] = [:]
+        var writerBackpressureDrops = 0
+        var firstFrameMs: Double?
+        var lastFrameMs: Double?
+        var maxFrameGapMs = 0.0
+        var width = 0
+        var height = 0
+        var error: String?
+    }
+
     struct Recording: Sendable {
         let url: URL
         let stopMs: Double
         let videoStartMs: Double
+        let diagnostics: Diagnostics
     }
 
     let session = AVCaptureSession()
@@ -20,6 +35,13 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     private let queue = DispatchQueue(label: "app.cptimer.cubevision.capture", qos: .userInitiated)
     private var configured = false
     private var take: Take?
+    private var lastDiagnostics = Diagnostics()
+
+    func diagnosticReport() async -> Diagnostics {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: self.take?.diagnostics ?? self.lastDiagnostics) }
+        }
+    }
 
     private final class Take {
         let url: URL
@@ -31,6 +53,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         var failed: Error?
         var stopping = false
         var count = 0
+        var diagnostics = Diagnostics()
 
         init(url: URL, start: CMTime, offer: @escaping (CVPixelBuffer, Double) -> Void) {
             self.url = url
@@ -154,6 +177,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                 take.stopping = true
                 let stopMs = (self.now() - take.start).seconds * 1_000
                 self.queue.asyncAfter(deadline: .now() + .milliseconds(1_000)) {
+                    self.lastDiagnostics = take.diagnostics
                     self.take = nil
                     guard let writer = take.writer, let input = take.input, let first = take.first, take.count > 1 else {
                         take.writer?.cancelWriting()
@@ -172,7 +196,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                         }
                         if let failed = take.failed { continuation.resume(throwing: failed); return }
                         continuation.resume(returning: Recording(url: take.url, stopMs: stopMs,
-                            videoStartMs: (first - take.start).seconds * 1_000))
+                            videoStartMs: (first - take.start).seconds * 1_000, diagnostics: take.diagnostics))
                     }
                 }
             }
@@ -184,16 +208,39 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
               let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
         guard pts.isNumeric, pts >= take.start else { return }
+        let tMs = (pts - take.start).seconds * 1_000
+        take.diagnostics.receivedFrames += 1
+        take.diagnostics.width = CVPixelBufferGetWidth(pixels)
+        take.diagnostics.height = CVPixelBufferGetHeight(pixels)
+        if let previous = take.diagnostics.lastFrameMs {
+            take.diagnostics.maxFrameGapMs = max(take.diagnostics.maxFrameGapMs, tMs - previous)
+        }
+        if take.diagnostics.firstFrameMs == nil { take.diagnostics.firstFrameMs = tMs }
+        take.diagnostics.lastFrameMs = tMs
         do {
             if take.writer == nil { try startWriter(take, at: pts, pixels: pixels) }
             if let input = take.input, input.isReadyForMoreMediaData {
                 guard input.append(sample) else { throw take.writer?.error ?? Self.error("A camera frame could not be recorded.") }
                 if take.first == nil { take.first = pts }
                 take.count += 1
+                take.diagnostics.recordedFrames += 1
+            } else {
+                take.diagnostics.writerBackpressureDrops += 1
             }
             // The analysis queue accepts or drops without blocking recording.
             take.offer(pixels, (pts - take.start).seconds * 1_000)
-        } catch { take.failed = error }
+        } catch {
+            take.failed = error
+            take.diagnostics.error = CubePipeline.describe(error)
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didDrop sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let take else { return }
+        take.diagnostics.captureDrops += 1
+        let reason = CMGetAttachment(sample, key: kCMSampleBufferAttachmentKey_DroppedFrameReason, attachmentModeOut: nil)
+            .map { String(describing: $0) } ?? "Unspecified"
+        take.diagnostics.captureDropReasons[reason, default: 0] += 1
     }
 
     private func startWriter(_ take: Take, at pts: CMTime, pixels: CVPixelBuffer) throws {

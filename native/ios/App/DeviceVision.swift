@@ -8,6 +8,23 @@ final class DeviceVision {
     private let core: JSValue
     private let models: [Int: CVCubeModel]
     let backend: String
+    private let initializationDetails: String
+    private var timings: [Int: Timing] = [:]
+
+    private struct Timing {
+        var count = 0
+        var totalMs = 0.0
+        var peakMs = 0.0
+    }
+
+    var diagnostics: String {
+        let predictions = [640, 256].compactMap { edge -> String? in
+            guard let timing = timings[edge], timing.count > 0 else { return nil }
+            return String(format: "%dpx: %d predictions, mean %.2fms, max %.2fms",
+                edge, timing.count, timing.totalMs / Double(timing.count), timing.peakMs)
+        }.joined(separator: "\n")
+        return initializationDetails + "\n" + predictions
+    }
 
     private var packed = NSMutableData()
     private var scaled = NSMutableData()
@@ -19,18 +36,11 @@ final class DeviceVision {
         }
         self.context = context
         self.core = core
-        func load(_ file: String, edge: Int) throws -> (CVCubeModel, String) {
-            let path = directory.appendingPathComponent(file).path
-            do {
-                return (try CVCubeModel(path: path, edge: edge, coreML: true), "Core ML")
-            } catch {
-                return (try CVCubeModel(path: path, edge: edge, coreML: false), "CPU (\(error.localizedDescription))")
-            }
-        }
-        let (box, boxEngine) = try load("cube-bbox-640.onnx", edge: 640)
-        let (pose, poseEngine) = try load("cube-pose-256.onnx", edge: 256)
+        let box = try CVCubeModel(path: directory.appendingPathComponent("cube-bbox-640.mlmodelc").path, edge: 640)
+        let pose = try CVCubeModel(path: directory.appendingPathComponent("cube-pose-256.mlmodelc").path, edge: 256)
         models = [640: box, 256: pose]
-        backend = "detector \(boxEngine) / pose \(poseEngine)"
+        backend = "detector \(box.backendDescription) / pose \(pose.backendDescription)"
+        initializationDetails = "Detector: \(box.diagnostics)\nPose: \(pose.diagnostics)"
         let predict: @convention(block) (JSValue, Int32) -> JSValue? = { [weak self] input, edge in
             guard let self else { return nil }
             do { return try self.run(input, edge: Int(edge)) }
@@ -92,7 +102,14 @@ final class DeviceVision {
         }
         let byteCount = JSObjectGetTypedArrayByteLength(js, object, nil)
         guard let bytes = JSObjectGetTypedArrayBytesPtr(js, object, nil) else { throw Self.error("Missing model input bytes.") }
+        let started = ProcessInfo.processInfo.systemUptime
         let result = try model.run(bytes: bytes, count: UInt(byteCount))
+        let elapsedMs = (ProcessInfo.processInfo.systemUptime - started) * 1_000
+        var timing = timings[edge] ?? Timing()
+        timing.count += 1
+        timing.totalMs += elapsedMs
+        timing.peakMs = max(timing.peakMs, elapsedMs)
+        timings[edge] = timing
         let length = result.data.count
         guard length.isMultiple(of: MemoryLayout<Float>.size),
               let array = JSObjectMakeTypedArray(js, kJSTypedArrayTypeFloat32Array, length / MemoryLayout<Float>.size, nil),

@@ -11,12 +11,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 - (nullable instancetype)initWithModelPath:(NSString *)path
                                     edge:(NSInteger)edge
-                                  coreML:(BOOL)coreML
-                                   error:(NSError **)error NS_SWIFT_NAME(init(path:edge:coreML:));
+                                   error:(NSError **)error NS_SWIFT_NAME(init(path:edge:));
 - (nullable CVCubeTensor *)runWithBytes:(const void *)bytes
                                  count:(NSUInteger)count
                                  error:(NSError **)error NS_SWIFT_NAME(run(bytes:count:));
 @property(nonatomic, readonly) NSString *backendDescription;
+@property(nonatomic, readonly) NSString *diagnostics;
 @end
 
 NS_ASSUME_NONNULL_END

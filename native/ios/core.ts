@@ -1,6 +1,7 @@
-import type { FrameObservation, TimedMove } from '@cube/contracts';
+import { SOLVED_FACELETS, WCA_SCHEME, type Face, type FrameObservation, type TimedMove } from '@cube/contracts';
 import { analyse, diagnose, stepCase, stepLabel, toSolveRecord } from '@cube/coach';
-import { formatMove } from '@cube/engine';
+import { applyMoves, formatMove, parseAlg } from '@cube/engine';
+import { CAM } from '@cube/decoder';
 import { decodeVideoRequest, type DecodeReply, type DecodeRequest } from '../../packages/app/src/camera/decode.worker.js';
 import { randomTurns } from '../../packages/app/src/scramble/types.js';
 import { letterboxRgba, paddedCropGeometry, paddedCropLetterboxRgba } from '../../packages/vision/src/model-image.js';
@@ -39,40 +40,123 @@ export function summarizeSolve(scramble: string, totalMs: number, result: Accept
   };
 }
 
-function observedSolvedFinish(observations: readonly FrameObservation[], stopMs: number): boolean {
-  // A search may append a legal turn that solves the scramble even when the
-  // video never shows that turn. Require separate, clear finish evidence.
-  let confirmations = 0;
-  let previous = -Infinity;
-  for (const frame of observations) {
-    if (frame.tMs < stopMs - 250 || frame.tMs > stopMs + 1000 || frame.tMs <= previous
-        || !frame.cubeFound || frame.midTurn || frame.motion?.some(m => m.confidence > .5)) continue;
-    const colors = new Set<string>();
-    let contradictions = 0;
-    for (const { stickers } of frame.sides) {
-      const center = stickers[4];
+const SIDES = ['up', 'right', 'front', 'down', 'left', 'back'];
+let lastAttempt: Record<string, unknown> | null = null;
+
+function finishRead(frame: FrameObservation) {
+  const items: [number, string][] = [];
+  let uniform = false;
+  let contradiction = false;
+  for (const side of frame.sides) {
+    const index = SIDES.indexOf(side.side);
+    if (index < 0) continue;
+    const center = side.stickers[4];
+    let visible = 0;
+    for (const [i, sticker] of side.stickers.entries()) {
+      if (!sticker.color || sticker.confidence < .65) continue;
+      const face = (Object.keys(WCA_SCHEME) as Face[]).find(f => WCA_SCHEME[f] === sticker.color);
+      if (face) items.push([index * 9 + i, face]);
       if (!center?.color || center.confidence < .65) continue;
-      let visible = 0;
-      for (const sticker of stickers) {
-        if (!sticker.color || sticker.confidence < .65) continue;
-        visible++;
-        if (sticker.color !== center.color) contradictions++;
-      }
-      if (visible >= 5) colors.add(center.color);
+      visible++;
+      if (sticker.color !== center.color) contradiction = true;
     }
-    if (colors.size < 2) continue;
-    previous = frame.tMs;
-    if (contradictions) confirmations = 0;
-    else confirmations++;
+    if (center?.color && center.confidence >= .65 && visible >= 5) uniform = true;
   }
-  return confirmations >= 2;
+  return { items, uniform, contradiction };
+}
+
+function finishEvidence(observations: readonly FrameObservation[], stopMs: number, previousState?: string, lastTurnMs = 0) {
+  let confirmations = 0;
+  let firstMs: number | null = null;
+  let lastMs: number | null = null;
+  let contradictions = 0;
+  let previous = -Infinity;
+  // A solved cube may be set down well before Stop. Follow the terminal observed
+  // state instead of a wall-clock window; later turns/contradictions revoke it.
+  for (const frame of observations) {
+    if (!Number.isFinite(frame.tMs) || frame.tMs < 0 || frame.tMs > stopMs + 1000 || frame.tMs <= previous) continue;
+    previous = frame.tMs;
+    // Stop ends the timed solve. The grace recording can add missing finish
+    // evidence, but setting down/picking up the cube afterward must not revoke
+    // a finish already witnessed before Stop's small timestamp tolerance.
+    if (confirmations >= 2 && frame.tMs > stopMs + 100) break;
+    if (frame.midTurn || frame.motion?.some(m => m.confidence > .5)) {
+      confirmations = 0; firstMs = lastMs = null;
+      continue;
+    }
+    if (!frame.cubeFound) continue;
+    const read = finishRead(frame);
+    if (read.contradiction) {
+      contradictions++;
+      confirmations = 0; firstMs = lastMs = null;
+      continue;
+    }
+    if (!read.uniform || frame.tMs < lastTurnMs) continue;
+    if (previousState) {
+      // Side names are CAMERA slots, not fixed cube faces. Compare under the
+      // decoder's CAM permutations, with centers anchoring each allowed view.
+      // One visible face suffices only when it actually distinguishes the last
+      // observed turn from the penultimate state. Uniform hidden-face guesses do not.
+      const possible = CAM.filter(perm => read.items.every(([i, face]) => SOLVED_FACELETS[perm[i]!] === face));
+      if (!possible.length || possible.some(perm => read.items.filter(([i, face]) =>
+        i % 9 !== 4 && previousState[perm[i]!] !== face).length < 2)) continue;
+    }
+    if (firstMs === null) firstMs = frame.tMs;
+    lastMs = frame.tMs;
+    confirmations++;
+  }
+  return { confirmed: confirmations >= 2, confirmations, firstMs, lastMs, contradictions };
+}
+
+export function reconstructionDiagnostics(observations: readonly FrameObservation[], stopMs: number) {
+  let found = 0, stickerFrames = 0, maxGapMs = 0;
+  let firstMs: number | null = null, lastMs: number | null = null;
+  for (const frame of observations) {
+    if (!Number.isFinite(frame.tMs)) continue;
+    if (firstMs === null) firstMs = frame.tMs;
+    if (lastMs !== null) maxGapMs = Math.max(maxGapMs, frame.tMs - lastMs);
+    lastMs = frame.tMs;
+    if (frame.cubeFound) found++;
+    if (frame.sides.some(s => s.stickers.some((s, i) => i !== 4 && s.color && s.confidence >= .65))) stickerFrames++;
+  }
+  return { frames: observations.length, cubeFoundFrames: found, stickerFrames, firstMs, lastMs, maxGapMs,
+    stopMs, finish: finishEvidence(observations, stopMs) };
 }
 
 export function reconstruct(observations: FrameObservation[], options: SolveOptions) {
-  if (!observedSolvedFinish(observations, options.stopMs)) return null;
+  lastAttempt = { preset: options.preset ?? 'standard', reason: 'finish-not-observed' };
+  if (!finishEvidence(observations, options.stopMs).confirmed) return null;
+  const sawUnsolved = observations.some(frame => {
+    if (!frame.cubeFound || frame.midTurn || frame.tMs < 0 || frame.tMs > options.stopMs) return false;
+    const { items } = finishRead(frame);
+    const anchored = CAM.filter(perm => items.some(([i]) => i % 9 === 4)
+      && items.every(([i, face]) => i % 9 !== 4 || SOLVED_FACELETS[perm[i]!] === face));
+    return anchored.length > 0 && anchored.every(perm =>
+      items.filter(([i, face]) => i % 9 !== 4 && SOLVED_FACELETS[perm[i]!] !== face).length >= 2);
+  });
+  if (!sawUnsolved) {
+    lastAttempt = { ...lastAttempt, reason: 'unsolved-state-not-observed' };
+    return null;
+  }
   const result = decodeVideoRequest({ ...options, observations, startMs: 0 });
-  if (!result.ok) throw new Error(result.error);
-  return result.solved ? summarizeSolve(options.scramble, options.stopMs, result) : null;
+  if (!result.ok) {
+    lastAttempt = { ...lastAttempt, reason: 'decoder-error', error: result.error };
+    throw new Error(result.error);
+  }
+  lastAttempt = { ...lastAttempt, reason: 'replay-not-solved', decode: result.diagnostics };
+  if (!result.solved) return null;
+  const lastTurn = result.moves.findLastIndex(m => !m.rotation);
+  if (lastTurn < 0) return null;
+  const previousState = applyMoves(applyMoves(SOLVED_FACELETS, parseAlg(options.scramble)),
+    result.moves.slice(0, lastTurn).map(m => m.move));
+  // Timeline moves include whole-cube rotations for the solver's grip. Remove
+  // that coordinate rotation before comparing fixed color labels in CAM.
+  const canonical = CAM.find(perm => [4, 13, 22, 31, 40, 49].every(i => previousState[perm[i]!] === SOLVED_FACELETS[i]));
+  if (!canonical) return null;
+  const fixedPrevious = Array.from(canonical, i => previousState[i]).join('');
+  const finish = finishEvidence(observations, options.stopMs, fixedPrevious, result.moves[lastTurn]!.tMs);
+  lastAttempt = { ...lastAttempt, reason: finish.confirmed ? 'verified' : 'last-turn-not-observed', finish };
+  return finish.confirmed ? summarizeSolve(options.scramble, options.stopMs, result) : null;
 }
 
 // Keep native inference synchronous on the analysis queue. JS owns the existing
@@ -116,6 +200,7 @@ export const CubeCore = {
     tracker.reset();
     target.reset();
     observations = [];
+    lastAttempt = null;
     lastBox = null;
     sinceDetect = 0;
   },
@@ -167,6 +252,8 @@ export const CubeCore = {
     return seen >= 2 && stopMs - previous <= 250;
   },
   count: () => observations.length,
+  observationSnapshot: () => JSON.stringify(observations),
+  diagnostics: (stopMs: number) => JSON.stringify({ ...reconstructionDiagnostics(observations, stopMs), attempt: lastAttempt }),
   solve(scramble: string, stopMs: number, top: string, front: string, standard: boolean, beam = 80): string {
     return JSON.stringify(reconstruct(observations, { scramble, stopMs, orientation: { top, front },
       preset: standard ? 'standard' : 'fast', ...(standard ? {} : { beam }) }));

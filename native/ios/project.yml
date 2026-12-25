@@ -8,8 +8,8 @@ settings:
     CLANG_ENABLE_OBJC_ARC: YES
     DEVELOPMENT_TEAM: ''
     CODE_SIGNING_ALLOWED: NO
-    MARKETING_VERSION: '1.1.0'
-    CURRENT_PROJECT_VERSION: 3
+    MARKETING_VERSION: '1.2.0'
+    CURRENT_PROJECT_VERSION: 4
 targets:
   CubeVision:
     type: application
@@ -38,6 +38,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSCameraUsageDescription: Record your cube solve and reconstruct its moves on this iPhone.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
     scheme:

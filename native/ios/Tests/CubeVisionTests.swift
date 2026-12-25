@@ -37,7 +37,8 @@ final class CubeVisionTests: XCTestCase {
         let (context, core) = try loadCore()
         let models = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("Models", isDirectory: true)
         let vision = try DeviceVision(context: context, models: models)
-        XCTAssertTrue(vision.backend.contains("Core ML") || vision.backend.contains("CPU"))
+        XCTAssertTrue(vision.backend.contains("Core ML"))
+        XCTAssertFalse(vision.diagnostics.isEmpty)
         var image: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(nil, 160, 240, kCVPixelFormatType_32BGRA, nil, &image), kCVReturnSuccess)
         let buffer = try XCTUnwrap(image)
@@ -47,5 +48,10 @@ final class CubeVisionTests: XCTestCase {
         try vision.observe(buffer, frame: 0, tMs: 0)
         XCTAssertEqual(core.invokeMethod("count", withArguments: [])?.toInt32(), 1)
         XCTAssertEqual(core.invokeMethod("solve", withArguments: ["R", 300, "U", "F", false])?.toString(), "null")
+        let text = try XCTUnwrap(core.invokeMethod("diagnostics", withArguments: [300])?.toString())
+        let diagnostic = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        let attempt = try XCTUnwrap(diagnostic["attempt"] as? [String: Any])
+        XCTAssertEqual(attempt["reason"] as? String, "finish-not-observed")
+        XCTAssertEqual(diagnostic["cubeFoundFrames"] as? Int, 0)
     }
 }

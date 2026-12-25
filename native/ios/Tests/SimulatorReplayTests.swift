@@ -10,11 +10,11 @@ import XCTest
 /// timestamps) into temporary storage with `AVAssetWriter`, then drives the public
 /// `CubePipeline.finish(scramble:stopMs:video:videoStartMs:top:front:progress:)` with
 /// `videoStartMs == 0` and a stop timestamp relative to the clip. The core
-/// (`CubeCore.js`) and both ONNX models are loaded from the app bundle exactly as in
+/// (`CubeCore.js`) and both compiled Core ML models are loaded from the app bundle exactly as in
 /// production (`prepare()`/`newScramble()`); inference is real and nothing is mocked.
-/// Because the pixels contain no cube, the pipeline must scan the recording, attempt
-/// both move searches, and refuse to return a result with the user-facing unsolved
-/// error — while keeping the clip and exporting nothing.
+/// Because the pixels contain no cube, the pipeline must scan the recording and
+/// refuse a result at the finish-evidence gate, without automatically running a
+/// slow standard search. The clip is untouched; diagnostic snapshots stay local.
 ///
 /// Usage:
 /// ```
@@ -25,7 +25,7 @@ import XCTest
 /// ```
 /// The clip is bounded (16 frames of 160×240 pixels) so the whole test runs in
 /// seconds-to-tens-of-seconds even though every frame goes through the real 640 px
-/// detector on the simulator's CPU/Core ML stack.
+/// detector on the simulator's Core ML stack.
 ///
 /// Limitations: this verifies the offline replay flow end to end on a simulator with
 /// synthetic pixels. It cannot measure a physical iPhone's ANE or camera timing, so
@@ -56,9 +56,9 @@ final class SimulatorReplayTests: XCTestCase {
 
         let log = ProgressLog()
         // videoStartMs 0 and a stop 1 s into the ~1.6 s clip, i.e. stopMs relative to the
-        // recording like a real solve stop. The cutoff (stopMs + 1.5 s) covers the clip.
+        // recording like a real solve stop. The cutoff (stopMs + 1 s) covers the clip.
         let outcome = await replay(pipeline: pipeline, scramble: scramble, stopMs: 1_000, video: clip,
-            videoStartMs: 0, top: "D", front: "B") { log.record($0) }
+            videoStartMs: 0, top: "U", front: "F") { log.record($0) }
 
         // Unverified pixels must end in the explicit refusal, never a fabricated result.
         XCTAssertNil(outcome.report, "A synthetic non-cube clip must not produce a SolveReport.")
@@ -68,9 +68,25 @@ final class SimulatorReplayTests: XCTestCase {
 
         let events = log.snapshot()
         assertReplayScan(events, maxFrames: 16)
-        // Both move searches ran before the pipeline gave up.
-        XCTAssertTrue(events.contains(.thoroughSearch))
-        XCTAssertEqual(events.last, .thoroughSearch, "The refusal must come after the thorough search, not mid-scan.")
+        XCTAssertFalse(events.contains(.thoroughSearch), "Missing finish evidence must not trigger a slow search.")
+        XCTAssertEqual(events.last, .searchingReplay)
+        XCTAssertTrue(failure.localizedDescription.contains("No stable solved finish"))
+        let diagnostic = try await pipeline.diagnosticReport()
+        XCTAssertEqual(diagnostic.stopMs, 1_000)
+        XCTAssertEqual(diagnostic.videoStartMs, 0)
+        XCTAssertTrue(diagnostic.stages.contains { $0.name == "Video observation" && $0.frames > 0 })
+        XCTAssertTrue(diagnostic.observations.last?.contains("finish-not-observed") == true)
+        XCTAssertTrue(diagnostic.error?.contains("could not be verified") == true)
+        XCTAssertFalse(diagnostic.backendDetails.isEmpty)
+
+        let retryLog = ProgressLog()
+        let retried = await replay(pipeline: pipeline, scramble: scramble, stopMs: 1_000, video: clip,
+            videoStartMs: 0, top: "D", front: "B") { retryLog.record($0) }
+        XCTAssertNil(retried.report)
+        XCTAssertNotNil(retried.failure)
+        XCTAssertFalse(retryLog.snapshot().contains(.findingFrames), "Orientation retry must reuse already analyzed frames.")
+        let retriedDiagnostics = try await pipeline.diagnosticReport()
+        XCTAssertEqual(retriedDiagnostics.stages.filter { $0.name == "Video observation" }.count, 1)
 
         // No export/upload: the clip is kept and nothing is written next to it.
         XCTAssertTrue(FileManager.default.fileExists(atPath: clip.path))
@@ -85,7 +101,7 @@ final class SimulatorReplayTests: XCTestCase {
     //
     //   /abs/path/clip.mov
     //   /abs/path/clip.mov.json
-    //     {"scramble":"R U2 F' ...","stopMs":1000,"videoStartMs":0,"top":"D","front":"B"}
+    //     {"scramble":"R U2 F' ...","stopMs":1000,"videoStartMs":0,"top":"U","front":"F"}
     //
     // then run only this test with the environment variable set:
     //
@@ -124,7 +140,7 @@ final class SimulatorReplayTests: XCTestCase {
         }
         let stopMs = label?.stopMs ?? environment["CUBEVISION_REPLAY_STOP_MS"].flatMap { Double($0) } ?? 1_000
         let videoStartMs = label?.videoStartMs ?? 0
-        let top = label?.top ?? "D", front = label?.front ?? "B"
+        let top = label?.top ?? "U", front = label?.front ?? "F"
 
         let pipeline = CubePipeline()
         try await pipeline.prepare()
@@ -144,7 +160,8 @@ final class SimulatorReplayTests: XCTestCase {
             let failure = try XCTUnwrap(outcome.failure)
             XCTAssertTrue(failure.localizedDescription.contains("could not be verified"),
                 "Expected the unsolved refusal, got: \(failure.localizedDescription)")
-            XCTAssertEqual(events.last, .thoroughSearch)
+            XCTAssertFalse(events.contains(.thoroughSearch))
+            XCTAssertEqual(events.last, .searchingReplay)
         }
         // The pipeline never touches the source clip's folder.
         XCTAssertTrue(FileManager.default.fileExists(atPath: clipPath))
@@ -190,7 +207,7 @@ final class SimulatorReplayTests: XCTestCase {
             "CubeCore.js is missing from the app bundle; build the CubeVision target with its Generated resources.")
         let models = try XCTUnwrap(Bundle.main.resourceURL, "The test host has no bundle resources.")
             .appendingPathComponent("Models", isDirectory: true)
-        for name in ["cube-bbox-640.onnx", "cube-pose-256.onnx"] {
+        for name in ["cube-bbox-640.mlmodelc", "cube-pose-256.mlmodelc"] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: models.appendingPathComponent(name).path),
                 "\(name) is missing; run native/ios/prepare-models.mjs so Generated/Models is populated.")
         }

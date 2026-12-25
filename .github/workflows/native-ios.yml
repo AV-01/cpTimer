@@ -13,7 +13,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Export the pinned checkpoints to Apple ML Programs
+        run: |
+          python -m pip install 'torch==2.7.0' 'torchvision==0.22.0' --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'coremltools==9.0' 'onnx==1.18.0' 'onnxruntime==1.24.3' 'onnx2torch==1.5.15' 'numpy==1.26.4'
+          node native/ios/prepare-models.mjs
+          python native/ios/prepare-models.py native/ios/Generated/SourceModels native/ios/Generated/CoreML
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CubeVision-Apple-models
+          path: native/ios/Generated/CoreML
+          if-no-files-found: error
+          retention-days: 7
   build:
+    needs: models
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
@@ -22,52 +46,54 @@ jobs:
         with:
           node-version: 26
           cache: npm
-      - name: Build offline resources
+      - uses: actions/download-artifact@v4
+        with:
+          name: CubeVision-Apple-models
+          path: native/ios/Generated/CoreML
+      - name: Compile Apple models and build offline resources
         run: |
+          set -euo pipefail
           npm ci --no-audit --no-fund
-          python3 -m pip install --break-system-packages 'onnx>=1.20,<2'
           node native/ios/build-core.mjs
-          PYTHON=python3 node native/ios/prepare-models.mjs
-          bash native/ios/prepare-ort.sh
-          mkdir -p native/ios/Generated/Notices
+          mkdir -p native/ios/Generated/Models native/ios/Generated/Notices
+          for model in native/ios/Generated/CoreML/*.mlpackage; do
+            xcrun coremlcompiler compile "$model" native/ios/Generated/Models
+          done
+          cp native/ios/Generated/CoreML/parity.json native/ios/Generated/Models/parity.json
           cp LICENSE THIRD_PARTY_NOTICES.md native/ios/Generated/Notices/
-          cp native/ios/Generated/ort/onnxruntime-c/LICENSE native/ios/Generated/Notices/ONNX-Runtime-LICENSE
-      - name: Generate Xcode workspace
+      - name: Generate Xcode project
         working-directory: native/ios
         run: |
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-          pod install
       - name: Compile arm64 iPhone app
         working-directory: native/ios
         run: |
           set -o pipefail
-          xcodebuild -workspace CubeVision.xcworkspace -scheme CubeVision -configuration Release \
+          xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/CubeVisionDevice" \
             CODE_SIGNING_ALLOWED=NO build | tee "$RUNNER_TEMP/iphone-build.log"
-      - name: Package model-free device build
-        run: |
-          set -euo pipefail
-          products="$RUNNER_TEMP/CubeVisionDevice/Build/Products/Release-iphoneos"
-          mkdir -p "$RUNNER_TEMP/unsigned"
-          ditto "$products/CubeVision.app" "$RUNNER_TEMP/unsigned/CubeVision.app"
-          rm -rf "$RUNNER_TEMP/unsigned/CubeVision.app/Models"
-          tar -czf "$RUNNER_TEMP/CubeVision-device-app.tar.gz" -C "$RUNNER_TEMP/unsigned" CubeVision.app
-      - uses: actions/upload-artifact@v4
-        with:
-          name: CubeVision-device-app
-          path: ${{ runner.temp }}/CubeVision-device-app.tar.gz
-          if-no-files-found: error
-          retention-days: 7
-      - name: Exercise JavaScriptCore and local models on iOS Simulator
+      - name: Exercise direct Apple models and replay on iOS Simulator
         working-directory: native/ios
         run: |
           set -euo pipefail
           device=$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')
           test -n "$device"
-          xcodebuild -workspace CubeVision.xcworkspace -scheme CubeVision -configuration Release \
+          xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
             -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
             -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES test | tee "$RUNNER_TEMP/iphone-simulator.log"
+      - name: Package the verified device app
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/CubeVisionDevice/Build/Products/Release-iphoneos/CubeVision.app"
+          rm "$app/Models/parity.json"
+          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CubeVision-IPA
+          path: ${{ runner.temp }}/CubeVision.ipa
+          if-no-files-found: error
+          retention-days: 7
       - name: Capture the simulator app screen
         run: |
           set -euo pipefail
@@ -77,7 +103,6 @@ jobs:
           xcrun simctl install "$device" "$app"
           xcrun simctl privacy "$device" grant camera com.cptimer.cubevision || true
           xcrun simctl launch --terminate-running-process "$device" com.cptimer.cubevision
-          # simctl returns before SpringBoard finishes presenting the app.
           sleep 4
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/CubeVision-screen.png"
       - uses: actions/upload-artifact@v4

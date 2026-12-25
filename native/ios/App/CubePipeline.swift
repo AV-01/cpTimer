@@ -31,6 +31,28 @@ struct SolveReport: Codable, Sendable {
     let penalty: String?
 }
 
+struct PipelineDiagnostics: Codable, Sendable {
+    struct Stage: Codable, Sendable {
+        let name: String
+        let elapsedMs: Double
+        let frames: Int
+    }
+    var backend = ""
+    var backendDetails = ""
+    var error: String?
+    var liveError: String?
+    var stopMs = 0.0
+    var videoStartMs = 0.0
+    var videoEndMs: Double?
+    var offeredFrames = 0
+    var busyDrops = 0
+    var cadenceSkips = 0
+    var liveFrames = 0
+    var stages: [Stage] = []
+    var observations: [String] = []
+    var observationData: String?
+}
+
 enum ReconstructionProgress: Equatable, Sendable {
     case savingVideo
     case checkingCapture
@@ -65,14 +87,14 @@ private enum PipelineError: LocalizedError {
     case resources
     case javascript(String)
     case video(String)
-    case unsolved
+    case unsolved(String)
 
     var errorDescription: String? {
         switch self {
         case .resources: "Cube-Vision needs its bundled core and both models. Install the complete IPA."
         case let .javascript(message): message
         case let .video(message): message
-        case .unsolved: "The recorded moves could not be verified against the scramble. The video was kept; use good lighting and keep the cube in view."
+        case let .unsolved(reason): "The recorded moves could not be verified against the scramble. \(reason) The original clip and local diagnostic report are available below; no solve was guessed."
         }
     }
 }
@@ -89,7 +111,49 @@ final class CubePipeline: @unchecked Sendable {
     private var runtime: Runtime?
     private var coreHost: (context: JSContext, core: JSValue)?
     private var frame = 0
+    private var observedTotal = 0
     private var liveError: Error?
+    private var replaySource: URL?
+    private var diagnostics = PipelineDiagnostics()
+    private var offeredFrames = 0
+    private var busyDrops = 0
+    private var cadenceSkips = 0
+
+    static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        return "\(error.localizedDescription)\n\(ns)\n\(ns.userInfo)"
+    }
+
+    func diagnosticReport() async throws -> PipelineDiagnostics {
+        try await work {
+            self.diagnostics.liveError = self.liveError.map(Self.describe)
+            if let runtime = self.runtime {
+                self.diagnostics.backendDetails = runtime.vision.diagnostics
+                self.diagnostics.observationData = try runtime.call("observationSnapshot").toString()
+            }
+            let counts = self.gate.withLock { (self.offeredFrames, self.busyDrops, self.cadenceSkips) }
+            self.diagnostics.offeredFrames = counts.0
+            self.diagnostics.busyDrops = counts.1
+            self.diagnostics.cadenceSkips = counts.2
+            return self.diagnostics
+        }
+    }
+
+    private func timed<T>(_ name: String, _ action: () throws -> T) rethrows -> T {
+        let start = ProcessInfo.processInfo.systemUptime
+        let before = observedTotal
+        defer {
+            let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1_000
+            let count = name.hasSuffix("search") ? frame : observedTotal - before
+            if let last = diagnostics.stages.last, last.name == name {
+                diagnostics.stages[diagnostics.stages.count - 1] = .init(name: name,
+                    elapsedMs: last.elapsedMs + elapsed, frames: last.frames + count)
+            } else {
+                diagnostics.stages.append(.init(name: name, elapsedMs: elapsed, frames: count))
+            }
+        }
+        return try action()
+    }
 
     private struct Runtime {
         let context: JSContext
@@ -125,8 +189,14 @@ final class CubePipeline: @unchecked Sendable {
         try await work {
             _ = try self.load().call("reset")
             self.frame = 0
+            self.observedTotal = 0
             self.liveError = nil
+            self.replaySource = nil
+            self.diagnostics = PipelineDiagnostics()
             self.gate.withLock {
+                self.offeredFrames = 0
+                self.busyDrops = 0
+                self.cadenceSkips = 0
                 self.nextMs = nil
                 self.lastCameraStamp = nil
                 self.accepting = true
@@ -140,18 +210,24 @@ final class CubePipeline: @unchecked Sendable {
         defer { gate.unlock() }
         guard accepting else { return }
         lastCameraStamp = (tMs, ProcessInfo.processInfo.systemUptime)
-        guard !busy, nextMs.map({ tMs + 2 >= $0 }) ?? true else { return }
+        offeredFrames += 1
+        guard !busy else { busyDrops += 1; return }
+        guard nextMs.map({ tMs + 2 >= $0 }) ?? true else { cadenceSkips += 1; return }
         nextMs = max((nextMs ?? tMs) + 100, tMs)
         busy = true
         queue.async {
             defer { self.gate.withLock { self.busy = false } }
             guard self.liveError == nil, let runtime = self.runtime else { return }
-            do { try self.observe(image, tMs, runtime: runtime) }
+            do {
+                try self.timed("Live frame") { try self.observe(image, tMs, runtime: runtime) }
+                self.diagnostics.liveFrames += 1
+            }
             catch { self.liveError = error }
         }
     }
 
     func finish(scramble: String, stopMs: Double, video: URL, videoStartMs: Double, top: String, front: String,
+                thorough: Bool = false,
                 progress: @escaping @Sendable (ReconstructionProgress) -> Void) async throws -> SolveReport {
         progress(.checkingCapture)
         let stopHost = gate.withLock {
@@ -160,45 +236,115 @@ final class CubePipeline: @unchecked Sendable {
                 ?? ProcessInfo.processInfo.systemUptime
         }
         let arguments: [Any] = [scramble, stopMs, top, front]
-        if let report = try await work({ () throws -> SolveReport? in
-            let runtime = try self.load()
-            guard self.liveError == nil, try runtime.call("liveCoverage", [stopMs]).toBool() else { return nil }
-            progress(.searchingLive)
-            return try self.solve(runtime, arguments, standard: false, replay: false, stopHost: stopHost)
-        }) { return report }
+        do {
+            if let report = try await work({ () throws -> SolveReport? in
+                let runtime = try self.load()
+                self.diagnostics.error = nil
+                self.diagnostics.backend = runtime.vision.backend
+                self.diagnostics.backendDetails = runtime.vision.diagnostics
+                self.diagnostics.stopMs = stopMs
+                self.diagnostics.videoStartMs = videoStartMs
+                if self.replaySource == video {
+                    return try self.searchRecording(runtime, arguments, thorough: thorough, stopHost: stopHost, progress: progress)
+                }
+                guard !thorough, self.liveError == nil,
+                      try runtime.call("liveCoverage", [stopMs]).toBool() else { return nil }
+                progress(.searchingLive)
+                return try self.timed("Live search") {
+                    try self.solve(runtime, arguments, standard: false, replay: false, stopHost: stopHost)
+                }
+            }) { return report }
 
-        progress(.findingFrames)
-        let asset = AVURLAsset(url: video)
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw PipelineError.video("No video track was recorded.")
-        }
-        let cutoff = stopMs + 1_000
-        let timeRange = try? await track.load(.timeRange)
-        let durationMs = timeRange?.duration.seconds ?? 0
-        let endMs = durationMs.isFinite && durationMs > 0 ? videoStartMs + durationMs * 1_000 : cutoff
-        return try await work {
-            let runtime = try self.load()
-            try self.observeRecording(asset, track, range: .init(startMs: videoStartMs, endMs: min(endMs, cutoff)),
-                cutoff: cutoff, runtime: runtime, progress: progress)
-            progress(.searchingReplay)
-            if let report = try self.solve(runtime, arguments, standard: false, replay: true, stopHost: stopHost) {
-                return report
+            progress(.findingFrames)
+            let findingStarted = ProcessInfo.processInfo.systemUptime
+            let asset = AVURLAsset(url: video)
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                throw PipelineError.video("No video track was recorded.")
             }
-            progress(.thoroughSearch)
-            guard let report = try self.solve(runtime, arguments, standard: true, replay: true, stopHost: stopHost) else {
-                throw PipelineError.unsolved
+            let cutoff = stopMs + 1_000
+            let timeRange = try await track.load(.timeRange)
+            let durationMs = timeRange.duration.seconds * 1_000
+            let endMs = durationMs.isFinite && durationMs > 0 ? videoStartMs + durationMs : cutoff
+            return try await work {
+                let runtime = try self.load()
+                self.diagnostics.videoEndMs = endMs
+                self.diagnostics.stages.append(.init(name: "Find video",
+                    elapsedMs: (ProcessInfo.processInfo.systemUptime - findingStarted) * 1_000, frames: 0))
+                do {
+                    try self.timed("Video observation") {
+                        try self.observeRecording(asset, track, range: .init(startMs: videoStartMs, endMs: min(endMs, cutoff)),
+                            cutoff: cutoff, runtime: runtime, progress: progress)
+                    }
+                } catch {
+                    if let text = try? runtime.call("diagnostics", [stopMs]).toString() {
+                        self.diagnostics.observations.append(text)
+                    }
+                    throw error
+                }
+                self.replaySource = video
+                return try self.searchRecording(runtime, arguments, thorough: thorough, stopHost: stopHost, progress: progress)
             }
-            return report
+        } catch {
+            let failure = Self.describe(error)
+            _ = try? await work { self.diagnostics.error = failure }
+            throw error
         }
     }
 
+    private func searchRecording(_ runtime: Runtime, _ arguments: [Any], thorough: Bool, stopHost: Double,
+                                 progress: (ReconstructionProgress) -> Void) throws -> SolveReport {
+        progress(.searchingReplay)
+        let quick = try timed("Replay search") {
+            try solve(runtime, arguments, standard: false, replay: true, stopHost: stopHost)
+        }
+        if let quick { return quick }
+        let stopMs = arguments[1] as! Double
+        // Retrying orientation or beam search reuses compact observations. It
+        // must not pay for every model prediction over the same clip again.
+        if thorough, try retryCanHelp(runtime, stopMs: stopMs) {
+            progress(.thoroughSearch)
+            if let full = try timed("Thorough search", {
+                try solve(runtime, arguments, standard: true, replay: true, stopHost: stopHost)
+            }) { return full }
+        }
+        throw PipelineError.unsolved(try rejectionReason(runtime, stopMs: stopMs))
+    }
+
     private func solve(_ runtime: Runtime, _ arguments: [Any], standard: Bool, replay: Bool, stopHost: Double) throws -> SolveReport? {
+        defer {
+            if let text = try? runtime.call("diagnostics", [arguments[1]]).toString() {
+                diagnostics.observations.append(text)
+            }
+        }
         let text = try runtime.call("solve", arguments + [standard]).toString() ?? "null"
         guard let result = try JSONDecoder().decode(CoreReport?.self, from: Data(text.utf8)) else { return nil }
         return SolveReport(moves: result.moves, phases: result.phases, tips: result.tips,
             totalMs: result.totalMs, postStopMs: max(0, ProcessInfo.processInfo.systemUptime - stopHost) * 1_000,
             backend: runtime.vision.backend, observations: Int(try runtime.call("count").toInt32()),
             replayedVideo: replay, penalty: result.penalty)
+    }
+
+    private func attemptReason(_ runtime: Runtime, stopMs: Double) throws -> String? {
+        let text = try runtime.call("diagnostics", [stopMs]).toString() ?? "{}"
+        let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        return (object?["attempt"] as? [String: Any])?["reason"] as? String
+    }
+
+    private func retryCanHelp(_ runtime: Runtime, stopMs: Double) throws -> Bool {
+        try attemptReason(runtime, stopMs: stopMs) == "replay-not-solved"
+    }
+
+    private func rejectionReason(_ runtime: Runtime, stopMs: Double) throws -> String {
+        switch try attemptReason(runtime, stopMs: stopMs) {
+        case "finish-not-observed":
+            return "No stable solved finish was observed on two distinct frames. Re-read the clip and check whether the finish is visible."
+        case "unsolved-state-not-observed":
+            return "No clear unsolved state was observed before the finish. A clip showing only a solved cube cannot verify this scramble."
+        case "last-turn-not-observed":
+            return "The proposed final turn is not distinguished by the visible stickers. A larger search will not fix missing finish evidence."
+        default:
+            return "The observed move sequence does not solve this scramble. Check the recorded scramble and starting orientation before an optional thorough retry."
+        }
     }
 
     private func observeRecording(_ asset: AVAsset, _ track: AVAssetTrack, range: VideoScanProgress, cutoff: Double,
@@ -226,8 +372,7 @@ final class CubePipeline: @unchecked Sendable {
             if first == nil { first = pts }
             let tMs = (pts - (first ?? pts)) * 1_000 + range.startMs
             if tMs > cutoff { return false }
-            // Repair pass samples at the tracker's 20 Hz design rate, not every
-            // camera PTS: live analysis used the same cadence.
+            // Repair pass uses the same 10 Hz cadence as live analysis.
             guard tMs > previous else { return true }
             if let last = lastSampleMs, tMs - last < 100 { return true }
             lastSampleMs = tMs
@@ -242,10 +387,11 @@ final class CubePipeline: @unchecked Sendable {
         }) {}
         if let error = reader.error { throw error }
         if frame == 0 { throw PipelineError.video("The recording contained no readable frames.") }
+        progress(.readingVideo(fraction: range.fraction(at: previous), frames: frame))
     }
 
     private func observe(_ pixels: CVPixelBuffer, _ tMs: Double, runtime: Runtime) throws {
-        defer { frame += 1 }
+        defer { frame += 1; observedTotal += 1 }
         try autoreleasepool { try runtime.vision.observe(pixels, frame: frame, tMs: tMs) }
     }
 

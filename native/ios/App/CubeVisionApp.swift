@@ -21,6 +21,22 @@ private struct SavedSolve: Codable {
     let report: SolveReport
 }
 
+private struct SavedCapture: Codable {
+    let scramble: String
+    let videoName: String
+    let createdAt: Date
+    let appVersion: String
+    var stopMs: Double?
+    var videoStartMs: Double?
+    var top: String
+    var front: String
+    var capture: SolveCamera.Diagnostics?
+    var pipeline: PipelineDiagnostics?
+    var error: String?
+    var saveVideoMs: Double?
+    var saveResultMs: Double?
+}
+
 @MainActor
 private final class SolveController: ObservableObject {
     enum Stage { case loading, ready, switchingCamera, starting, recording, finishing, failed }
@@ -29,6 +45,7 @@ private final class SolveController: ObservableObject {
     @Published var scramble = ""
     @Published var notice: String?
     @Published var saved: SavedSolve?
+    @Published var capture: SavedCapture?
     @Published private(set) var lens: SolveCamera.Lens = .rear
     @Published private(set) var progress = ReconstructionProgress.savingVideo
     @Published private(set) var processingStarted = 0.0
@@ -47,8 +64,8 @@ private final class SolveController: ObservableObject {
         }
     }
 
-    @Published var top = "D"
-    @Published var front = "B"
+    @Published var top = "U"
+    @Published var front = "F"
     let camera = SolveCamera()
     private let pipeline = CubePipeline()
     private var interrupted = false
@@ -57,6 +74,19 @@ private final class SolveController: ObservableObject {
         URL.documentsDirectory.appendingPathComponent("CubeVision", isDirectory: true)
     }
     var savedVideo: URL? { saved.map { folder.appendingPathComponent($0.videoName) } }
+    var captureVideo: URL? {
+        guard let capture else { return nil }
+        let url = folder.appendingPathComponent(capture.videoName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+    var captureReport: URL? {
+        guard let capture else { return nil }
+        let url = folder.appendingPathComponent(capture.videoName).deletingPathExtension().appendingPathExtension("json")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+    var canRetryThorough: Bool {
+        capture?.pipeline?.observations.last?.contains("\"reason\":\"replay-not-solved\"") == true
+    }
     var orientationValid: Bool {
         let opposite = ["U": "D", "D": "U", "R": "L", "L": "R", "F": "B", "B": "F"]
         return top != front && opposite[top] != front
@@ -64,6 +94,10 @@ private final class SolveController: ObservableObject {
 
     func load() async {
         if saved == nil { saved = try? JSONDecoder().decode(SavedSolve.self, from: Data(contentsOf: folder.appendingPathComponent("latest.json"))) }
+        if capture == nil {
+            capture = try? JSONDecoder().decode(SavedCapture.self,
+                from: Data(contentsOf: folder.appendingPathComponent("latest-capture.json")))
+        }
         notice = nil
         stage = .loading
         do {
@@ -115,6 +149,9 @@ private final class SolveController: ObservableObject {
             let file = folder.appendingPathComponent(UUID().uuidString + ".mov")
             try await pipeline.begin()
             try await camera.begin(url: file) { [pipeline] in pipeline.offer($0, at: $1) }
+            capture = SavedCapture(scramble: scramble, videoName: file.lastPathComponent, createdAt: Date(),
+                appVersion: "\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))",
+                top: top, front: front)
             startClock()
             stage = .recording
         } catch { show(error) }
@@ -127,7 +164,46 @@ private final class SolveController: ObservableObject {
         processingStarted = ProcessInfo.processInfo.systemUptime
         solveTicker?.cancel()
         stage = .finishing
-        let current = scramble
+        do {
+            let clip = try await camera.stop()
+            solveClockMs = clip.stopMs
+            capture?.stopMs = clip.stopMs
+            capture?.videoStartMs = clip.videoStartMs
+            capture?.capture = clip.diagnostics
+            capture?.saveVideoMs = (ProcessInfo.processInfo.systemUptime - processingStarted) * 1_000
+            progress = .checkingCapture
+            try await persistCapture()
+            guard !interrupted else {
+                capture?.error = "Capture was interrupted; no reconstruction was attempted."
+                try await persistCapture()
+                notice = "Capture was interrupted. The original local clip and report are available below."
+                stage = .ready
+                return
+            }
+            await reconstructCapture(thorough: false)
+        } catch {
+            capture?.capture = await camera.diagnosticReport()
+            await recordFailure(error)
+        }
+    }
+
+    func retry(thorough: Bool) async {
+        guard stage == .ready, orientationValid, capture?.stopMs != nil else { return }
+        capture?.top = top
+        capture?.front = front
+        stage = .finishing
+        notice = nil
+        processingStarted = ProcessInfo.processInfo.systemUptime
+        await reconstructCapture(thorough: thorough)
+    }
+
+    private func reconstructCapture(thorough: Bool) async {
+        guard let captured = capture, let stopMs = captured.stopMs,
+              let videoStartMs = captured.videoStartMs, let video = captureVideo else {
+            await recordFailure(NSError(domain: "CubeVision.Capture", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "The original clip or its recording timestamps are unavailable."]))
+            return
+        }
         let activity = AsyncStream.makeStream(of: ReconstructionProgress.self, bufferingPolicy: .bufferingNewest(1))
         let updates = Task { @MainActor in
             for await update in activity.stream { progress = update }
@@ -137,29 +213,49 @@ private final class SolveController: ObservableObject {
             updates.cancel()
         }
         do {
-            let clip = try await camera.stop()
-            guard !interrupted else {
-                notice = "Capture was interrupted. The local video was kept; start a new solve."
-                stage = .ready
-                return
-            }
-            let report = try await pipeline.finish(scramble: current, stopMs: clip.stopMs, video: clip.url,
-                videoStartMs: clip.videoStartMs, top: top, front: front) { update in
+            let report = try await pipeline.finish(scramble: captured.scramble, stopMs: stopMs, video: video,
+                videoStartMs: videoStartMs, top: captured.top, front: captured.front, thorough: thorough) { update in
                     activity.continuation.yield(update)
                 }
             activity.continuation.finish()
             await updates.value
             progress = .savingResult
-            let result = SavedSolve(scramble: current, videoName: clip.url.lastPathComponent, report: report)
+            let savingStarted = ProcessInfo.processInfo.systemUptime
+            let result = SavedSolve(scramble: captured.scramble, videoName: captured.videoName, report: report)
             try JSONEncoder().encode(result).write(to: folder.appendingPathComponent("latest.json"), options: .atomic)
             saved = result
+            capture?.saveResultMs = (ProcessInfo.processInfo.systemUptime - savingStarted) * 1_000
+            capture?.error = nil
+            try await persistCapture()
             stage = .ready
             await nextScramble()
-        } catch { show(error) }
+        } catch { await recordFailure(error) }
+    }
+
+    private func persistCapture() async throws {
+        capture?.pipeline = try await pipeline.diagnosticReport()
+        guard let capture else { return }
+        let report = folder.appendingPathComponent(capture.videoName).deletingPathExtension().appendingPathExtension("json")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(capture)
+        try data.write(to: report, options: .atomic)
+        try data.write(to: folder.appendingPathComponent("latest-capture.json"), options: .atomic)
+    }
+
+    private func recordFailure(_ error: Error) async {
+        capture?.error = CubePipeline.describe(error)
+        do { try await persistCapture() }
+        catch {
+            notice = "\(capture?.error ?? "")\nCould not save the local report:\n\(CubePipeline.describe(error))"
+            stage = .ready
+            return
+        }
+        show(error)
     }
 
     private func show(_ error: Error, stage: Stage = .ready) {
-        notice = error.localizedDescription
+        notice = CubePipeline.describe(error)
         self.stage = stage
     }
 }
@@ -168,6 +264,7 @@ private struct SolveScreen: View {
     @StateObject private var model = SolveController()
     @Environment(\.scenePhase) private var scenePhase
     @State private var reviewing = false
+    @State private var reviewURL: URL?
 
     private let colors = [("U", "White"), ("D", "Yellow"), ("F", "Green"), ("B", "Blue"), ("R", "Red"), ("L", "Orange")]
 
@@ -186,7 +283,7 @@ private struct SolveScreen: View {
                 Text("Scramble with white on top and green in front.").font(.caption)
                 Text("Engine: \(model.backend)").font(.caption.monospaced())
                     .foregroundStyle(model.backend.localizedCaseInsensitiveContains("CPU") ? .orange : .secondary)
-                    .lineLimit(2)
+                    .textSelection(.enabled)
                 Text(model.scramble).font(.body.monospaced()).textSelection(.enabled)
                 if model.stage == .recording || model.stage == .finishing {
                     // Elapsed recording time; stays at the final time during processing.
@@ -208,9 +305,12 @@ private struct SolveScreen: View {
                 CameraPreview(session: model.camera.session)
                     .id(model.lens)
                     .frame(height: 280).clipped().accessibilityLabel("\(model.lens.rawValue) camera preview")
-                if let notice = model.notice { Text(notice).foregroundStyle(.red) }
+                if let notice = model.notice { Text(notice).foregroundStyle(.red).textSelection(.enabled) }
                 controls
                 orientation
+                if let capture = model.capture, model.stage != .recording, model.stage != .starting {
+                    captureDetails(capture)
+                }
                 if let solve = model.saved { results(solve) }
             }.padding()
         }
@@ -229,7 +329,7 @@ private struct SolveScreen: View {
             Task { await model.stop(interruption: true) }
         }
         .sheet(isPresented: $reviewing) {
-            if let url = model.savedVideo { VideoPlayer(player: AVPlayer(url: url)).ignoresSafeArea() }
+            if let url = reviewURL { VideoPlayer(player: AVPlayer(url: url)).ignoresSafeArea() }
         }
     }
 
@@ -241,7 +341,7 @@ private struct SolveScreen: View {
             Button("Start recording") { Task { await model.start() } }
                 .buttonStyle(.borderedProminent).disabled(!model.orientationValid || model.scramble.isEmpty)
             Button("New scramble") { Task { await model.nextScramble() } }
-            Text("Keep the scrambled cube in view before the first turn and briefly after Stop.").font(.caption)
+            Text("Start with white up and green toward you, or set the starting orientation below. Keep the scrambled cube and the solved finish visible for two frames before setting it down.").font(.caption)
         case .starting: ProgressView("Starting camera recording…")
         case .recording: Button("Stop and reconstruct") { Task { await model.stop() } }.buttonStyle(.borderedProminent)
         case .finishing: ReconstructionStatus(progress: model.progress, started: model.processingStarted)
@@ -250,8 +350,8 @@ private struct SolveScreen: View {
     }
 
     private var orientation: some View {
-        DisclosureGroup("Cube orientation (optional)") {
-            Text("Only change this if you start solving with different colors facing up or toward you. It tells the app how to label the reconstructed turns.")
+        DisclosureGroup("Starting orientation · white up / green front by default") {
+            Text("These are the colors facing up and toward YOU at the first turn, not the camera's visible sides. Match how you hold the scrambled cube. For a local retry, set the orientation used in that clip.")
                 .font(.caption)
             LabeledContent("Top face") {
                 Picker("Top face", selection: $model.top) {
@@ -268,6 +368,56 @@ private struct SolveScreen: View {
         .disabled(model.stage != .ready)
     }
 
+    private func captureDetails(_ capture: SavedCapture) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            Text("Latest capture · kept on this iPhone").font(.headline)
+            Text(capture.scramble).font(.caption.monospaced()).textSelection(.enabled)
+            Text("Files → On My iPhone → Cube-Vision → CubeVision. Nothing is uploaded automatically.")
+                .font(.caption)
+            if let video = model.captureVideo {
+                Button("Play original clip") { reviewURL = video; reviewing = true }
+                ShareLink("Share original clip", item: video)
+            }
+            if let report = model.captureReport {
+                ShareLink("Share local diagnostic report", item: report)
+            }
+            if let timing = capture.saveVideoMs {
+                Text("Save recording: \(timing / 1000, specifier: "%.2f") s").font(.caption.monospacedDigit())
+            }
+            if let timing = capture.saveResultMs {
+                Text("Save solve result: \(timing / 1000, specifier: "%.3f") s").font(.caption.monospacedDigit())
+            }
+            if let pipeline = capture.pipeline {
+                Text("Live: \(pipeline.liveFrames) analyzed / \(pipeline.offeredFrames) offered · \(pipeline.busyDrops) busy drops · \(pipeline.cadenceSkips) cadence skips")
+                    .font(.caption)
+                ForEach(Array(pipeline.stages.enumerated()), id: \.offset) { _, stage in
+                    Text("\(stage.name): \(stage.elapsedMs / 1000, specifier: "%.2f") s · \(stage.frames) frames")
+                        .font(.caption.monospacedDigit())
+                }
+                DisclosureGroup("Complete engine and observation diagnostics") {
+                    Text(pipeline.backendDetails).font(.caption.monospaced()).textSelection(.enabled)
+                    if let error = pipeline.liveError { Text(error).font(.caption.monospaced()).textSelection(.enabled) }
+                    ForEach(Array(pipeline.observations.enumerated()), id: \.offset) { _, observation in
+                        Text(observation).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+            }
+            if let camera = capture.capture {
+                Text("Camera: \(camera.recordedFrames) recorded / \(camera.receivedFrames) delivered · \(camera.captureDrops) capture drops · \(camera.writerBackpressureDrops) writer drops · max gap \(camera.maxFrameGapMs, specifier: "%.0f") ms")
+                    .font(.caption)
+            }
+            if capture.error != nil, capture.stopMs != nil {
+                Button("Retry clip with selected starting orientation") { Task { await model.retry(thorough: false) } }
+                    .disabled(model.stage != .ready || !model.orientationValid)
+                if model.canRetryThorough {
+                    Button("Thorough local retry (slower)") { Task { await model.retry(thorough: true) } }
+                        .disabled(model.stage != .ready || !model.orientationValid)
+                }
+            }
+        }
+    }
+
     private func results(_ solve: SavedSolve) -> some View {
         let report = solve.report
         return VStack(alignment: .leading, spacing: 8) {
@@ -277,7 +427,7 @@ private struct SolveScreen: View {
             Text("\(report.moves.count) moves • solve \(report.totalMs / 1000, specifier: "%.2f") s • \(report.postStopMs / 1000, specifier: "%.2f") s after Stop • \(report.observations) observations")
             Text(report.backend + (report.replayedVideo ? " • video re-read" : " • processed during recording") + " • v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))").font(.caption)
             if let penalty = report.penalty, penalty != "OK" { Text(penalty).font(.caption) }
-            Button("Play saved video") { reviewing = true }
+            Button("Play saved video") { reviewURL = model.savedVideo; reviewing = true }
             Text(report.moves.map(\.move).joined(separator: " ")).font(.body.monospaced()).textSelection(.enabled)
             Text(report.moves.map { "\($0.move) \(String(format: "%.2f", max(0, $0.endMs) / 1000))s" }.joined(separator: " · "))
                 .font(.caption.monospaced()).textSelection(.enabled)
