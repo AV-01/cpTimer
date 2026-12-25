@@ -1,53 +1,69 @@
-# cpTimer — local phone cube tracker (project context)
+# cpTimer — local phone cube tracker
 
-This README is the handoff/context document for the cube-tracking work in this
-checkout (`/home/av/cpTimer`, fork `AV-01/cpTimer`). It records the goal, what
-has been tried, what currently works, what is still unknown, and where to edit
-next. The upstream cpTimer README content (run instructions, license) is kept
-at the bottom.
+cpTimer is a local-first speedcubing timer with browser-based 3×3 move
+reconstruction. **Cube-Vision** is the next target: reconstruct the correct
+move sequence on an **iPhone 15 in under 10 seconds**, with airplane mode on
+and Wi-Fi, Bluetooth, and cellular off. Time recording from Stop to the saved
+timeline, and imported local video from Reconstruct to the saved timeline.
+No uploads, server inference, or agent calls at runtime.
 
-## Goal
+## Current latency
 
-Recreate a Cube-Vision-like local tracker for **iPhone 15**:
+| User-reported run | Timeline moves | Total | Read | Solve |
+| --- | ---: | ---: | ---: | ---: |
+| iPhone, WebGPU | 95 | 174.0 s | 160.7 s (92.36%) | 13.2 s |
+| Chromium, CPU WASM | 78 | 204.0 s | 194.7 s (95.44%) | 9.2 s |
 
-1. Give the solver a scramble.
-2. Watch their solve with the phone camera.
-3. Reconstruct the moves locally in the browser, ideally in roughly **30 seconds**
-   (current latency is still much higher on tested hardware).
-4. Keep everything on-device: no uploads, no server calls, no LLM/agent calls.
-5. CFOP step breakdown/coaching can come later; this project's current focus is
-   reliable move reconstruction and latency.
-6. It must work offline after the first model download.
+Chromium reported `navigator.gpu exists but requestAdapter() returned null
+(secure=true, standalone=false)`. These are separate runs, not paired
+throughput or accuracy tests. Clip duration, frame counts, iPhone model
+precision and cache state are not supplied. `read` includes worker/model
+startup, demux/decode, frame extraction, inference and observation fitting.
+The measured iPhone **solve alone exceeds 10 s**, so faster vision is necessary
+but not sufficient.
 
-Important product constraint from the user: the phone must be fast enough that
-reconstruction feels immediate. The user also asked to explore stronger models,
-weights/quantization, and model-side changes after the frame-pipeline work.
+## Proposed phone-first architecture
+
+1. **Lead with standalone iOS for Cube-Vision.** Record locally through
+   AVFoundation and analyze bounded camera buffers during capture. Also import
+   device-local movies via Files/Photos and read them sequentially from disk.
+   The two modes share motion-gated ROI processing, a small Core ML keypoint
+   model, sticker/pose fitting and a legal-move decoder. Preserve the video
+   for resolving uncertain windows; mark unresolved moves rather than guess.
+2. **Bundle models and fallback with the signed app.** No account, model
+   download, web cache or network check to reconstruct on first launch.
+   Normal App Store/TestFlight installation needs connectivity; if the install
+   itself must be offline, verify wired installation and first launch of a
+   pre-signed build on pre-registered devices. Cloud-only imports are not
+   available with radios off.
+3. **Keep the existing PWA as the web experience and reference.** Give a
+   smaller motion-gated Safari/WebGPU path one on-device feasibility test.
+   Don't promise zero-copy import, ANE placement, or thermal stability before
+   measuring them; WASM stays a compatibility fallback. Use classical CV as a
+   clean-footage comparison and lightweight tracker, not the default source of
+   truth under occlusion.
+
+[Research and go/no-go criteria](gpt_research.md) contains the stage budgets,
+Chromium diagnosis, architecture ranking and standalone native app scope. This
+round does not build the native app or modify the PWA pipeline.
 
 ## Current primary implementation
 
-- Repo: `/home/av/cpTimer` (fork `AV-01/cpTimer` of `sixtyfour1016/cpTimer`).
-- Current version in the app: **v1.2.0** (`packages/app/src/version.ts`).
-- Latest pushed commit at handoff: `7e0d580` (`perf: use fp16 WebGPU models with
-  fp32 fallback`). Previous relevant commits: `a821bf2` (frame speed pass),
-  `4e6b66e` (pipeline overlap), `4807a17` (full regression docs).
-- Running local tunnel during the session:
-  **https://petersburg-incidents-determined-olympus.trycloudflare.com**
-  (temporary: laptop `cptimer-static` + `cptimer-tunnel` services must stay up;
-  the URL changes when the tunnel restarts).
-- Local static server: `http://127.0.0.1:5181`, serving
-  `packages/app/dist` via `/tmp/serve-cptimer.mjs`.
-- Build/serve commands:
+- Fork: `AV-01/cpTimer` of `sixtyfour1016/cpTimer`.
+- App version: **v1.2.0** (`packages/app/src/version.ts`). Pipeline history:
+  `7e0d580` (fp16/fp32 fallback), `a821bf2` (frame speed pass), `4e6b66e`
+  (pipeline overlap), `4807a17` (full regression docs).
+- Build and serve from the repository root:
   ```sh
-  cd /home/av/cpTimer
   npm run typecheck
   npm run build
-  # production build is packages/app/dist
   python3 -m http.server 5181 --bind 127.0.0.1 --directory packages/app/dist
-  # or the existing supervised cptimer-static service
   ```
-- On an iPhone, clear the tunnel domain's Safari website data (or reload twice)
-  after a version bump so the service worker picks up the new build. Confirm the
-  top-left badge shows `v1.2.0`.
+- For the physical iPhone, use a stable HTTPS origin (see
+  [phone quickstart](docs/PHONE-TRACKER.md)) and confirm the version badge
+  before timing. Changing the origin or clearing Safari site data removes
+  access to the old origin's model cache; provision models before an offline
+  run of the current PWA.
 
 ## Architecture / how reconstruction works
 
@@ -66,7 +82,9 @@ All computation is local in the browser.
 ### Frame reading / vision (`packages/app/src/camera/`)
 
 - `browser-model-observe.ts`:
-  - Decodes the solve window with `mediabunny` (`VideoSampleSink`).
+  - Reads the solve window with `mediabunny` (`VideoSampleSink`, currently
+    requesting `prefer-software`). PTS sampling skips vision work on decoded
+    samples; it does not guarantee the codec can skip those frames.
   - Samples **20 observations/sec on WebGPU** and **15/sec on CPU WASM** using a
     frame-grid-aware scheduler (preserves ~20 fps on 30 fps recordings).
   - Skips frames outside the solve window.
@@ -270,16 +288,18 @@ All computation is local in the browser.
   read 36.6 s, solve 4.9 s.
 - CPU WASM tail: same 13 moves, read 49.2 s, solve 2.1 s.
 - Colab T4: both models 15.6 ms/frame → 64.1 fps pure inference.
-- iPhone v1.1.6 WebGPU: `Done: 82 moves (WebGPU) (208.4 s)` — the only real
-  phone latency datapoint so far; no read/solve split captured before v1.1.8.
-- Phone hardware `shader-f16` support and fp16 model fallback behavior have
-  **not** been verified on a physical iPhone yet.
+- Earlier iPhone v1.1.6 WebGPU run: `Done: 82 moves (WebGPU) (208.4 s)`,
+  without a stage split. The newer user-reported split is in
+  [Current latency](#current-latency).
+- The supplied iPhone completion line does not identify `shader-f16` support
+  or which model precision ran.
 
 ## Known limitations / open questions
 
-1. **Latest iPhone measurement is missing.** We need v1.2.0 (or v1.1.9) on the
-   iPhone with the full `Done: ... (read Xs, solve Ys)` line. That split decides
-   whether to optimize frame reading/model inference or the decoder next.
+1. **Phone stage timings are missing.** The latest split establishes the read
+   bottleneck, but not its cause. Record the actual clip, decoded and selected
+   frame counts, model precision, cold/warm state, individual read costs,
+   decode retry count and temperature/latency drift on a physical iPhone.
 2. **20 fps / 720 px are quality tradeoffs.** They were chosen for speed and
    validated on demos, but may reduce accuracy on very fast turns or heavy
    occlusion. A Fast/Accurate toggle has not been implemented.
@@ -301,46 +321,32 @@ All computation is local in the browser.
    post-processing of the reconstructed move list; per-move accuracy against
    ground truth has not been established for phone footage.
 
-## Suggested next steps (especially for a stronger model / weights)
+## Agent handoff
 
-1. **Get the phone split first** (v1.2.0): run a new solve and send the
-   `Done: ... (read Xs, solve Ys)` line and whether the download status showed
-   `.fp16.onnx` or fp32 fallback.
-2. **Try a stronger / better-speed model**:
-   - Detector/pose interface is narrow: `vision.worker.ts` expects boxes from
-     `readCubeBoxes` and pose points/landmarks from `readPoseOutput`; model
-     preprocessing is `model-image.ts`; observation fitting is
-     `model-observation.ts`. Swapping architectures requires an adapter for
-     those outputs/shapes plus new model pins/bytes/SHA in `model-download.ts`.
-   - bbox ONNX input is dynamic (`[batch,3,height,width]`), so lowering detector
-     resolution (e.g. 480/416) is possible without retraining; measure box
-     accuracy before trusting it. Pose input is fixed 256×256.
-   - fp16 weights are already proven on WebGPU locally; next could be int8 /
-     further quantization, channel-last layouts, WebGPU graph capture, or
-     replacing the detector/pose pair with a stronger single model.
-   - If experimenting with weights, keep the fp32 fallback and always compare
-     decoded moves on the tail + `gtD1s` + real phone clips; do not rely on
-     "replayed to solved" alone as per-move correctness proof.
-3. **Expose Fast/Accurate modes** if accuracy drops on phone: 30 fps / uncapped
-   frame size vs current 20 fps / 720 px, and fp32 vs fp16.
-4. **Decoder:** if `solve` time dominates after the phone split, inspect
-   `decodeFastVideo`/`decodeObservations` beam width, EM iterations, and
-   last-layer fitting.
-5. **README/docs:** keep this file, `docs/PHONE-TRACKER.md`, and
-   `docs/GPU-BENCHMARK.md` updated with real device evidence.
+- **Device measurement first.** Use the same labeled clips and iPhone for the
+  capture, import, cold-launch and sustained-heat tests in
+  [the decision gates](gpt_research.md#7-cross-examination-and-decision-gates).
+  Measure decoder retries on fixed observations too. Record exact moves and
+  timestamps against ground truth; replay-to-solved alone is not accuracy.
+- **Reuse the boundary, not browser plumbing.** Keep `FrameObservation`,
+  `TimedMove`, fixed-face conventions, cube engine, decoder/replay and fixture
+  parity tests. A native deliverable replaces MediaRecorder, the frame reader,
+  ORT Web worker and IndexedDB. Evaluate a bundled pure-TypeScript decoder in
+  JavaScriptCore for parity before a timed port. Check AGPL/third-party and
+  model/fixture redistribution terms before shipping a native bundle.
+- **Keep reports distinguishable from measurements.** Three DeepSeek audits
+  supplied the read, adapter and architecture reviews; `gpt_research.md`
+  reconciles them. Native capture/import, the Safari GPU-resident path, the
+  sub-10-second target and offline installation remain to be tested on-device.
+  For Chromium, start with Settings → Vision → Test WebGPU and the app journal,
+  then correlate results with `chrome://gpu` in a normal window without
+  blocklist overrides.
+- **Current deployment:** `packages/app/dist` is generated. Build on source
+  change; the tracked fp16 models are copied to `dist/models`. Temporary
+  fixtures, browser profiles and quick tunnels in prior notes are not
+  project dependencies.
 
-## Working-tree / runtime notes at handoff
-
-- Working tree should be clean on `main` and pushed to `fork/main`. Test fixtures
-  copied into `packages/app/dist/` were removed; model files in
-  `packages/app/public/models/` are tracked (47 MB) and copied to `dist/models`
-  by `npm run build`.
-- Current live services during the session: `cptimer-static` (serves
-  `packages/app/dist` on 127.0.0.1:5181) and `cptimer-tunnel` (Cloudflare quick
-  tunnel). Temporary test browsers/profiles under `/tmp` are not part of the
-  project.
-- Build output `packages/app/dist` is generated; rebuild after source edits.
-- Latest targeted verification run after the fp16 changes:
+Historical verification after the fp16 changes:
   - `npm run typecheck` passed
   - `npx vitest run packages/app/test/model-download.test.ts packages/decoder/test/fastVideo.test.ts` → 13 passed
   - fp16 tail end-to-end: 13 moves, solved
