@@ -174,6 +174,13 @@ on the laptop. This needs the matching HTTPS origin and network for signaling.
   itself has not been measured on physical iPhone hardware here; the crash
   journal in Settings › Vision › Test WebGPU exists to identify the exact stage
   if a device tab still reloads.
+- v1.1.9 was regression-checked end to end on the full original 48.36 s,
+  120 fps `gtD1s` clip at 20 fps WebGPU sampling with the 720 px frame cap and
+  fifth-frame detector cadence: 968 observations (965 cube-found), read 290.2 s
+  and solved in 26.2 s on the AMD integrated GPU, producing a 95-move timeline
+  (14 rotations, 81 face turns; 77 fixed-frame turns after cancelling adjacent
+  same-face turns) and replaying to solved. The iPhone 15 run remains the
+  measurement that matters for latency.
 - The model's accuracy depends on cube visibility, lighting, framing, and a
   correct starting orientation. Hidden stickers are inferred through the cube
   constraints; a long fully hidden interval can still produce an abstention or
@@ -182,5 +189,6 @@ on the laptop. This needs the matching HTTPS origin and network for signaling.
 - `WEBGPU_SAMPLE_INTERVAL_MS` and `CPU_SAMPLE_INTERVAL_MS` in
   `packages/app/src/camera/browser-model-observe.ts` control the observation
   rates. Detector reacquisition cadence is `framesSinceDetect >= 4` in
-  `packages/app/src/camera/vision.worker.ts`; the Safari canvas frame cap is
-  `MAX_FRAME_SIDE = 720` in `browser-model-observe.ts`.
+  `packages/app/src/camera/vision.worker.ts`; the 720 px frame cap is
+  `MAX_FRAME_SIDE = 720` in `browser-model-observe.ts` and applies on every
+  upright browser path.
