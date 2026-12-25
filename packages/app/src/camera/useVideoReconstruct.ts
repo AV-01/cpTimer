@@ -258,10 +258,10 @@ export function reconstructNote(s: ReconstructStatus): string | null {
 export function reconstructProgress(r: Pick<VideoReconstruct, 'status' | 'queued'>, solveId: string): number | null {
   const s = r.status;
   if (s.stage === 'downloading' && s.solveId === solveId) {
-    return s.modelName === 'cube-bbox-640.onnx' ? 0.1 * s.fraction : 0.1 + 0.1 * s.fraction;
+    return s.modelName.includes('bbox') ? 0.1 * s.fraction : 0.1 + 0.1 * s.fraction;
   }
   if (s.stage === 'loading-models' && s.solveId === solveId) {
-    return s.modelName === 'cube-bbox-640.onnx' ? 0.1 : 0.2;
+    return s.modelName.includes('bbox') ? 0.1 : 0.2;
   }
   if (s.stage === 'reading' && s.solveId === solveId) return 0.2 + 0.65 * s.fraction;
   if (s.stage === 'decoding' && s.solveId === solveId) return 0.9;

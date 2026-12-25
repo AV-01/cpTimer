@@ -10,7 +10,7 @@ import { ModelObservationTracker, MODEL_CROP_SIDE } from '../../../vision/src/mo
 import { readCubeBoxes, readPoseOutput } from '../../../vision/src/model-tensors.js';
 import { letterboxRgba, paddedCropLetterboxRgba } from '../../../vision/src/model-image.js';
 import { MovingTarget } from '../../../vision/src/model-target.js';
-import { STOCK_MODELS, downloadVerifiedModel, type StockModel } from './model-download.js';
+import { STOCK_MODELS, STOCK_MODELS_FP16, downloadVerifiedModel, type StockModel } from './model-download.js';
 import { requestWebGpuAdapter } from './webgpu-diagnostics.js';
 
 type Backend = 'webgpu' | 'wasm';
@@ -106,9 +106,9 @@ async function loadProvider(
   provider: Backend,
   adapter: GPUAdapter | null,
   progress: (modelName: string, fraction: number, attempt: number, source: 'network' | 'cache') => void,
+  stock: readonly StockModel[] = STOCK_MODELS,
 ): Promise<LoadedModels> {
   const ort = await loadOrtRuntime(provider, adapter);
-  const stock: readonly StockModel[] = STOCK_MODELS;
   let bytes: Uint8Array | undefined = await downloadVerifiedModel(stock[0]!, (fraction, attempt, source) =>
     progress(stock[0]!.name, fraction, attempt, source));
   let box: Session;
@@ -155,8 +155,17 @@ async function loadModels(
   let webgpuError: string | undefined;
   const { adapter, error: adapterError } = await requestWebGpuAdapter();
   if (adapter) {
+    if (adapter.features.has('shader-f16')) {
+      try {
+        const models = await loadProvider('webgpu', adapter, progress, STOCK_MODELS_FP16);
+        post({ type: 'log', message: 'Browser reconstruction worker: WebGPU fp16 ready.' });
+        return models;
+      } catch (error) {
+        post({ type: 'log', message: `Browser reconstruction worker: WebGPU fp16 setup failed; trying fp32: ${errorMessage(error)}` });
+      }
+    }
     try {
-      const models = await loadProvider('webgpu', adapter, progress);
+      const models = await loadProvider('webgpu', adapter, progress, STOCK_MODELS);
       post({ type: 'log', message: 'Browser reconstruction worker: WebGPU ready.' });
       return models;
     } catch (error) {

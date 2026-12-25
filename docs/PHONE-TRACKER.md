@@ -22,7 +22,10 @@ offline on that origin. Footage never leaves the device.
    slower CPU WASM backend instead of stopping with a WebGPU error; it samples
    at 15 observations per second to reduce the cost.
 3. Keep the page online for the first reconstruction. It downloads
-   `cube-bbox-640.onnx` (~11 MB) and `cube-pose-256.onnx` (~85 MB), verifies
+   the WebGPU models (`cube-bbox-640.fp16.onnx` ~5.8 MB and
+   `cube-pose-256.fp16.onnx` ~42.6 MB on GPUs advertising `shader-f16`, or
+   the original `cube-bbox-640.onnx` ~11 MB and `cube-pose-256.onnx` ~85 MB
+   otherwise), verifies
    their SHA-256 digests, and caches them. The app shell and both local ONNX
    Runtime WebGPU and WASM files are cached by the service worker, so a
    subsequent reload works offline. The status line always shows which backend
@@ -64,7 +67,7 @@ The fork now:
   'RGBA'})` is unsupported (Safari before WebKit's RGB `copyTo` conversion,
   which reports `layout size is invalid` because decoded frames have multiple
   YUV planes).
-- Shows the app version (`v1.1.9`) in the top bar and Settings › About.
+- Shows the app version (`v1.2.0`) in the top bar and Settings › About.
 - Adds **Settings › Vision › Test WebGPU**, which reports whether the page and
   a Web Worker can obtain a WebGPU adapter, plus secure-context and
   standalone/PWA mode. The reconstruction status also includes the adapter
@@ -116,6 +119,14 @@ The fork now:
     worker GPU inference (one frame in flight, strictly ordered in the worker)
     and applies the 720 px frame cap on every upright browser path, not only
     Safari's canvas fallback.
+  - v1.2.0 adds **float16 WebGPU models** converted with ORT's
+    `convert_float_to_float16` (float32 I/O kept): the pose checkpoint shrinks
+    85 MB → 42.6 MB and bbox 11 MB → 5.8 MB. On an adapter exposing
+    `shader-f16`, cpTimer loads fp16 first and falls back to the original fp32
+    models if session creation or warmup fails. A standalone WebGPU run on this
+    AMD integrated GPU measured pose **126.8 → 86.1 ms/run** and bbox
+    **104.8 → 95.5 ms/run**, with session creation **2.8 → 0.5 s**. The 5.3 s
+    solve tail still reconstructed to the same **13 moves** (read 36.6 → 33.7 s).
 
 After pulling a new build on iPhone, close/reopen the PWA or reload twice so
 the service worker picks up the new hashed JS and the new ORT runtime.

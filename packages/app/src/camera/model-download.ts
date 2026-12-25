@@ -13,6 +13,27 @@ export const STOCK_MODELS = [
   },
 ] as const;
 
+/**
+ * Half-precision (float16 weights, float32 I/O) variants of the same two
+ * checkpoints, converted with onnxruntime.transformers.float16. WebGPU runs
+ * these faster on GPUs advertising shader-f16; cpTimer falls back to the
+ * original float32 checkpoints if WebGPU rejects them.
+ */
+export const STOCK_MODELS_FP16 = [
+  {
+    name: 'cube-bbox-640.fp16.onnx',
+    url: '/models/cube-bbox-640.fp16.onnx',
+    sha256: 'b9dd9b7a9093444cd18195c03545be4115d012c851b24ceb3b4b7f01c1b1eca7',
+    bytes: 5846385,
+  },
+  {
+    name: 'cube-pose-256.fp16.onnx',
+    url: '/models/cube-pose-256.fp16.onnx',
+    sha256: 'c2bd9ee048c634553a8bdc4eccacf96599e48b3fd8277079a38d8568180048d8',
+    bytes: 42581266,
+  },
+] as const;
+
 export interface StockModel {
   name: string;
   url: string;
@@ -108,7 +129,8 @@ async function downloadFromUpstream(
         referrerPolicy: 'no-referrer',
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
-      if (response.url && response.url !== model.url) throw new Error('The model source redirected to an unexpected URL.');
+      const expectedUrl = typeof location === 'undefined' ? model.url : new URL(model.url, location.href).href;
+      if (response.url && response.url !== expectedUrl) throw new Error('The model source redirected to an unexpected URL.');
       const reader = response.body?.getReader();
       if (!reader) throw new Error('The model response did not include a readable body.');
 

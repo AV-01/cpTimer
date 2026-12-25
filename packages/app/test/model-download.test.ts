@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { STOCK_MODELS, downloadModels, downloadVerifiedModel, type StockModel } from '../src/camera/model-download.js';
+import { STOCK_MODELS, STOCK_MODELS_FP16, downloadModels, downloadVerifiedModel, type StockModel } from '../src/camera/model-download.js';
 
 const fixture = new TextEncoder().encode('model checkpoint test bytes');
 const fixtureHash = createHash('sha256').update(fixture).digest('hex');
@@ -47,6 +47,23 @@ describe('pinned model downloads', () => {
         url: 'https://raw.githubusercontent.com/joongpa/magic-stew/c8f7f96a48b81e22f2e16a1b5c8764f6a132ce7f/docs/models/cube-pose-256.98f290d60302d185.onnx',
         sha256: '98f290d60302d1855a38297072f2220569c73da6647f1b0b6540470a44e3a60b',
         bytes: 85013015,
+      },
+    ]);
+  });
+
+  it('pins the fp16 WebGPU variants and their verified byte lengths/digests', () => {
+    expect(STOCK_MODELS_FP16).toEqual([
+      {
+        name: 'cube-bbox-640.fp16.onnx',
+        url: '/models/cube-bbox-640.fp16.onnx',
+        sha256: 'b9dd9b7a9093444cd18195c03545be4115d012c851b24ceb3b4b7f01c1b1eca7',
+        bytes: 5846385,
+      },
+      {
+        name: 'cube-pose-256.fp16.onnx',
+        url: '/models/cube-pose-256.fp16.onnx',
+        sha256: 'c2bd9ee048c634553a8bdc4eccacf96599e48b3fd8277079a38d8568180048d8',
+        bytes: 42581266,
       },
     ]);
   });
