@@ -81,6 +81,15 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         }
     }
 
+    func pauseForProcessing() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                if self.session.isRunning { self.session.stopRunning() }
+                continuation.resume()
+            }
+        }
+    }
+
     func switchCamera(to lens: Lens) async throws {
         try await work {
             guard self.take == nil, self.configured,

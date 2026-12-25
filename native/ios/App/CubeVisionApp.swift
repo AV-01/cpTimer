@@ -211,6 +211,9 @@ private final class SolveController: ObservableObject {
                 userInfo: [NSLocalizedDescriptionKey: "The original clip or its recording timestamps are unavailable."]))
             return
         }
+        // The original MOV is already finalized. Free camera/preview resources
+        // while the GPU and hardware decoder work on reconstruction.
+        await camera.pauseForProcessing()
         let activity = AsyncStream.makeStream(of: ReconstructionProgress.self, bufferingPolicy: .bufferingNewest(1))
         let updates = Task { @MainActor in
             for await update in activity.stream { progress = update }
@@ -234,7 +237,7 @@ private final class SolveController: ObservableObject {
             capture?.saveResultMs = (ProcessInfo.processInfo.systemUptime - savingStarted) * 1_000
             capture?.error = nil
             try await persistCapture()
-            stage = .ready
+            await restorePreview()
             await nextScramble()
         } catch { await recordFailure(error) }
     }
@@ -255,10 +258,18 @@ private final class SolveController: ObservableObject {
         do { try await persistCapture() }
         catch {
             notice = "\(capture?.error ?? "")\nCould not save the local report:\n\(CubePipeline.describe(error))"
-            stage = .ready
+            await restorePreview()
             return
         }
         show(error)
+        await restorePreview()
+    }
+
+    private func restorePreview() async {
+        do {
+            try await camera.configure(lens: lens)
+            stage = .ready
+        } catch { show(error, stage: .failed) }
     }
 
     private func show(_ error: Error, stage: Stage = .ready) {
@@ -285,10 +296,12 @@ private struct SolveScreen: View {
                 Text("Guided square · GPU mode").font(.headline)
                 Text("Commit \(Bundle.main.sourceCommit ?? "local")").font(.caption.monospaced())
                 Text("Scramble with white on top and green in front.").font(.caption)
-                Text("Engine: \(model.backend)").font(.caption.monospaced())
-                    .foregroundStyle(model.backend.localizedCaseInsensitiveContains("CPU") ? .orange : .secondary)
-                    .textSelection(.enabled)
-                Text(model.scramble).font(.body.monospaced()).textSelection(.enabled)
+                DisclosureGroup("Engine details") {
+                    Text(model.backend).font(.caption.monospaced()).textSelection(.enabled)
+                }
+                if model.stage != .recording && model.stage != .finishing {
+                    Text(model.scramble).font(.body.monospaced()).textSelection(.enabled)
+                }
                 if model.stage == .recording || model.stage == .finishing {
                     // Elapsed recording time; stays at the final time during processing.
                     VStack(alignment: .leading, spacing: 2) {
@@ -298,6 +311,8 @@ private struct SolveScreen: View {
                         }
                     }.accessibilityLabel("Recording clock")
                 }
+                if let notice = model.notice { Text(notice).foregroundStyle(.red).textSelection(.enabled) }
+                controls
                 HStack {
                     Text("\(model.lens.rawValue) camera").font(.headline)
                     Spacer()
@@ -324,8 +339,6 @@ private struct SolveScreen: View {
                     .accessibilityHint("The centered square guide is the analysis area.")
                 Text("Center the cube inside the square with a small margin. Keep the whole cube inside throughout the solve. Only the guide is analyzed; the full camera frame is saved for recovery and review.")
                     .font(.caption)
-                if let notice = model.notice { Text(notice).foregroundStyle(.red).textSelection(.enabled) }
-                controls
                 orientation
                 if let capture = model.capture, model.stage != .recording, model.stage != .starting {
                     captureDetails(capture)

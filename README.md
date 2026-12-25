@@ -64,7 +64,9 @@ cube inside that guide with a small margin. Native analysis crops exactly the
 corresponding square from the camera buffer and resizes it to **192×192**;
 the 640px cube detector is not loaded or called. The pose graph's attention
 shapes, anchor grids and output coordinates are regenerated, not just its input
-label. The full camera frame is still saved for recovery/review.
+label. The full camera frame is still saved for recovery/review. Once the
+recording is finalized, capture/preview is paused during reconstruction to
+avoid competing for GPU/decoder resources, then restored for the next solve.
 
 A conservative RGB difference gate skips near-identical stationary frames; it
 never suppresses a refresh once 200 ms has elapsed. Skipped frames are not invented
