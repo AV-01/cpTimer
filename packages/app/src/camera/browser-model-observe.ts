@@ -22,6 +22,7 @@ export async function observeBrowserVideo(
   if (![startMs, stopMs].every(Number.isFinite) || startMs < 0 || stopMs <= startMs) throw new Error('Invalid solve video time range.');
   let input: Input | undefined;
   let vision: VisionWorkerHandle | undefined;
+  let pending: { promise: Promise<FrameObservation>; tMs: number } | undefined;
   try {
     vision = await createVisionWorker({ mode: 'video', progress });
     const backend = vision.backend;
@@ -62,11 +63,12 @@ export async function observeBrowserVideo(
         if (width < 16 || height < 16 || width * height > 3840 * 2160) throw new Error('Unsupported decoded video size.');
         const videoFrame = sample.toVideoFrame();
         const upright = !sample.rotation && !sample.flip && width === sample.displayWidth && height === sample.displayHeight;
+        const needsDownscale = upright && Math.max(width, height) > MAX_FRAME_SIDE;
         let bytes!: Uint8ClampedArray<ArrayBuffer>;
         let imageWidth = width;
         let imageHeight = height;
         try {
-          if (!canvasFrameFallback) {
+          if (!canvasFrameFallback && !needsDownscale) {
             try {
               bytes = new Uint8ClampedArray(width * height * 4);
               await videoFrame.copyTo(bytes, { format: 'RGBA', layout: [{ offset: 0, stride: width * 4 }] });
@@ -75,7 +77,7 @@ export async function observeBrowserVideo(
               console.info('Browser reconstruction: VideoFrame.copyTo RGBA unavailable; painting decoded frames to a canvas instead.', error);
             }
           }
-          if (canvasFrameFallback) {
+          if (canvasFrameFallback || needsDownscale) {
             const scale = upright ? Math.min(1, MAX_FRAME_SIDE / Math.max(width, height)) : 1;
             imageWidth = Math.max(1, Math.round(width * scale));
             imageHeight = Math.max(1, Math.round(height * scale));
@@ -106,10 +108,26 @@ export async function observeBrowserVideo(
         }
       } finally { sample.close(); }
 
-      const observation = await vision.processFrame(image, frameIndex, tMs);
-      if (tMs >= startMs && tMs <= stopMs) {
+      // Keep one frame in the worker while decoding and extracting the next on
+      // the main thread. The worker queues frames in order, so this overlaps
+      // canvas/WebCodecs work with GPU inference without reordering tracking.
+      const previous = pending;
+      pending = { promise: vision.processFrame(image, frameIndex, tMs), tMs };
+      if (previous) {
+        const observation = await previous.promise;
+        if (previous.tMs >= startMs && previous.tMs <= stopMs) {
+          result.push(observation);
+          videoProgress(Math.min(1, Math.max(0, (previous.tMs - startMs) / (stopMs - startMs))));
+        }
+      }
+    }
+    if (pending) {
+      const last = pending;
+      pending = undefined;
+      const observation = await last.promise;
+      if (last.tMs >= startMs && last.tMs <= stopMs) {
         result.push(observation);
-        videoProgress(Math.min(1, Math.max(0, (tMs - startMs) / (stopMs - startMs))));
+        videoProgress(1);
       }
     }
     if (!result.length) throw new Error('No decodable frames in the solve window.');
@@ -117,5 +135,6 @@ export async function observeBrowserVideo(
   } finally {
     vision?.close();
     input?.dispose();
+    await pending?.promise.catch(() => undefined);
   }
 }

@@ -64,7 +64,7 @@ The fork now:
   'RGBA'})` is unsupported (Safari before WebKit's RGB `copyTo` conversion,
   which reports `layout size is invalid` because decoded frames have multiple
   YUV planes).
-- Shows the app version (`v1.1.8`) in the top bar and Settings › About.
+- Shows the app version (`v1.1.9`) in the top bar and Settings › About.
 - Adds **Settings › Vision › Test WebGPU**, which reports whether the page and
   a Web Worker can obtain a WebGPU adapter, plus secure-context and
   standalone/PWA mode. The reconstruction status also includes the adapter
@@ -112,6 +112,10 @@ The fork now:
     colour-confusion passes when that does not reach a solved replay.
   - The completion line now includes the read/solve split, e.g.
     `Done: 13 moves (WebGPU) (44.6s; read 39.6s, solve 5.0s).`
+  - v1.1.9 additionally overlaps main-thread decoding/canvas extraction with
+    worker GPU inference (one frame in flight, strictly ordered in the worker)
+    and applies the 720 px frame cap on every upright browser path, not only
+    Safari's canvas fallback.
 
 After pulling a new build on iPhone, close/reopen the PWA or reload twice so
 the service worker picks up the new hashed JS and the new ORT runtime.

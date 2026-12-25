@@ -326,31 +326,37 @@ async function processLiveFrame(
 
 let models: LoadedModels | undefined;
 let mode: 'video' | 'live' = 'video';
+let work = Promise.resolve();
 
-scope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
+scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const request = event.data;
-  try {
-    if (request.type === 'init') {
-      mode = request.mode;
-      models = await loadModels((modelName, fraction, attempt, source) =>
-        post({ type: 'progress', modelName, fraction, attempt, source }));
-      resetState();
-      post({ type: 'ready', id: request.id, backend: models.backend, ...(models.webgpuError ? { webgpuError: models.webgpuError } : {}) });
-      return;
+  // Frames are posted one ahead of the consumer to overlap main-thread decode
+  // and canvas extraction with GPU inference; the worker must still run them in
+  // strict order because the tracker and model sessions are stateful.
+  work = work.then(async () => {
+    try {
+      if (request.type === 'init') {
+        mode = request.mode;
+        models = await loadModels((modelName, fraction, attempt, source) =>
+          post({ type: 'progress', modelName, fraction, attempt, source }));
+        resetState();
+        post({ type: 'ready', id: request.id, backend: models.backend, ...(models.webgpuError ? { webgpuError: models.webgpuError } : {}) });
+        return;
+      }
+      if (!models) throw new Error('Vision worker has not been initialized.');
+      if (request.type === 'frame') {
+        const image = { width: request.image.width, height: request.image.height, data: new Uint8ClampedArray(request.image.buffer) };
+        const observation = mode === 'video'
+          ? await processVideoFrame(models, image, request.frameIndex, request.tMs)
+          : await processLiveFrame(models, image, request.frameIndex, request.tMs);
+        post({ type: 'observation', id: request.id, observation });
+        return;
+      }
+      await models.release();
+      models = undefined;
+      post({ type: 'released', id: request.id });
+    } catch (error) {
+      post({ type: 'error', id: request.id, message: errorMessage(error) });
     }
-    if (!models) throw new Error('Vision worker has not been initialized.');
-    if (request.type === 'frame') {
-      const image = { width: request.image.width, height: request.image.height, data: new Uint8ClampedArray(request.image.buffer) };
-      const observation = mode === 'video'
-        ? await processVideoFrame(models, image, request.frameIndex, request.tMs)
-        : await processLiveFrame(models, image, request.frameIndex, request.tMs);
-      post({ type: 'observation', id: request.id, observation });
-      return;
-    }
-    await models.release();
-    models = undefined;
-    post({ type: 'released', id: request.id });
-  } catch (error) {
-    post({ type: 'error', id: request.id, message: errorMessage(error) });
-  }
+  });
 };
