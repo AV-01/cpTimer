@@ -1,4 +1,5 @@
 #import "CVModel.h"
+#import <TargetConditionals.h>
 #import <onnxruntime-objc/onnxruntime.h>
 #import <onnxruntime-objc/ort_coreml_execution_provider.h>
 
@@ -46,6 +47,11 @@ static void ModelError(NSError **error, NSString *message) {
     if (!environment || !options) return nil;
     if (![options setIntraOpNumThreads:3 error:error] ||
         ![options setGraphOptimizationLevel:ORTGraphOptimizationLevelAll error:error]) return nil;
+#if TARGET_OS_SIMULATOR
+    // The simulator's Core ML EP is not the phone's ANE/GPU path and can make
+    // CI slow or nondeterministic; exercise the CPU fallback there.
+    coreML = NO;
+#endif
     if (coreML) {
         if (!ORTIsCoreMLExecutionProviderAvailable()) {
             ModelError(error, @"This runtime does not provide Core ML.");

@@ -278,7 +278,7 @@ private enum SyntheticClip {
             }
             paint(buffer, index: index)
             // Distinct 100 ms timestamps: frame 0 at 0 s, frame 15 at 1.5 s.
-            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int32(index), timescale: 10)) else {
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 10)) else {
                 throw writer.error ?? Failure(message: "Could not append synthetic frame \(index).")
             }
         }
