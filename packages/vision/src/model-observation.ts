@@ -15,12 +15,12 @@ export interface ModelFrame { observation: FrameObservation; modelPoints: number
 export class ModelObservationTracker {
   private prior?: PosePrior;
   reset(){this.prior=undefined;}
-  process(p:ModelPacket):ModelFrame {
+  process(p:ModelPacket, options?:{fast?:boolean;lines?:boolean}):ModelFrame {
     if(!p.box){this.reset();return{observation:{frame:p.frame,tMs:p.tMs,cubeFound:false,sides:[]},modelPoints:0,targetFound:false};}
     const bytes=p.rgba;if(bytes?.length!==side*side*4)throw new Error('Invalid model crop size');
     const transform=p.cropTransform;if(!transform||transform.length!==5||!transform.every(Number.isFinite)||transform[2]<=0)throw new Error('Invalid pose crop transform');
     const frame={width:side,height:side,data:bytes};
-    const fit=fitArticulated(frame,p.landmarks??[],p.points,{frame:p.frame,transform,...(this.prior?{prior:this.prior}:{})});
+    const fit=fitArticulated(frame,p.landmarks??[],p.points,{frame:p.frame,transform,...(this.prior?{prior:this.prior}:{}),...(options?.fast?{fast:true}:{}),...(options?.lines===false?{lines:false}:{})});
     if(!fit)return{observation:{frame:p.frame,tMs:p.tMs,cubeFound:false,sides:[]},modelPoints:p.points.length,targetFound:true};
     this.prior={pose:fit.pose,frame:p.frame,transform};const stickers=projectWireframe(fit.pose,side,side);
     const residual=cameraResidual(fit.pose.R);

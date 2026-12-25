@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import SwiftUI
+import UIKit
 
 private extension Bundle {
     var releaseVersionNumber: String? { infoDictionary?["CFBundleShortVersionString"] as? String }
@@ -32,6 +33,7 @@ private final class SolveController: ObservableObject {
     @Published private(set) var progress = ReconstructionProgress.savingVideo
     @Published private(set) var processingStarted = 0.0
     @Published private(set) var solveClockMs = 0.0
+    @Published private(set) var backend = "Preparing engine…"
     private var solveTicker: Task<Void, Never>?
 
     func startClock() {
@@ -67,10 +69,16 @@ private final class SolveController: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             scramble = try await pipeline.newScramble()
-            async let permission: Void = camera.configure(lens: lens)
-            async let models: Void = pipeline.prepare()
-            _ = try await (permission, models)
-            stage = .ready
+            let currentLens = lens
+            let cameraTask = Task { try await camera.configure(lens: currentLens) }
+            do {
+                backend = try await pipeline.prepare()
+                try await cameraTask.value
+                stage = .ready
+            } catch {
+                cameraTask.cancel()
+                throw error
+            }
         } catch { show(error, stage: .failed) }
     }
 
@@ -166,13 +174,27 @@ private struct SolveScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Cube-Vision \(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))").font(.title.bold())
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Cube-Vision").font(.title.bold())
+                    Spacer()
+                    Text("v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))")
+                        .font(.subheadline.monospacedDigit().bold())
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.thinMaterial, in: Capsule())
+                        .accessibilityLabel("App version")
+                }
                 Text("Scramble with white on top and green in front.").font(.caption)
+                Text("Engine: \(model.backend)").font(.caption.monospaced())
+                    .foregroundStyle(model.backend.localizedCaseInsensitiveContains("CPU") ? .orange : .secondary)
+                    .lineLimit(2)
                 Text(model.scramble).font(.body.monospaced()).textSelection(.enabled)
                 if model.stage == .recording || model.stage == .finishing {
-                    // Media clock, not a wall clock: frozen frames freeze this timer too.
-                    TimelineView(.periodic(from: .now, by: 0.05)) { _ in
-                        Text("\(String(format: "%.1f", model.solveClockMs / 1000)) s").font(.body.monospacedDigit().bold())
+                    // Elapsed recording time; stays at the final time during processing.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Solve time").font(.caption)
+                        TimelineView(.periodic(from: .now, by: 0.05)) { _ in
+                            Text(String(format: "%.1f s", model.solveClockMs / 1000)).font(.title2.monospacedDigit().bold())
+                        }
                     }.accessibilityLabel("Recording clock")
                 }
                 HStack {
@@ -193,11 +215,16 @@ private struct SolveScreen: View {
             }.padding()
         }
         .task { await model.load() }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { Task { await model.stop(interruption: true) } }
+            if phase == .active { UIApplication.shared.isIdleTimerDisabled = true }
+            if phase == .background {
+                UIApplication.shared.isIdleTimerDisabled = false
+                Task { await model.stop(interruption: true) }
+            }
         }
         .persistentSystemOverlays(.hidden)
-        .idleTimerDisabled(model.stage == .recording || model.stage == .finishing || model.stage == .starting || model.stage == .loading)
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.wasInterruptedNotification, object: model.camera.session)) { _ in
             Task { await model.stop(interruption: true) }
         }
@@ -247,7 +274,7 @@ private struct SolveScreen: View {
             Divider()
             Text("Last solve").font(.headline)
             Text(solve.scramble).font(.caption.monospaced())
-            Text("\(report.moves.count) moves • \(report.postStopMs / 1000, specifier: "%.2f") s after Stop • \(report.observations) observations")
+            Text("\(report.moves.count) moves • solve \(report.totalMs / 1000, specifier: "%.2f") s • \(report.postStopMs / 1000, specifier: "%.2f") s after Stop • \(report.observations) observations")
             Text(report.backend + (report.replayedVideo ? " • video re-read" : " • processed during recording") + " • v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))").font(.caption)
             if let penalty = report.penalty, penalty != "OK" { Text(penalty).font(.caption) }
             Button("Play saved video") { reviewing = true }

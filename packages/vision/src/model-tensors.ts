@@ -24,17 +24,6 @@ function nms(rows: Candidate[], threshold: number, limit: number) {
   }
   return keep;
 }
-function readRows(data: Float32Array, dims: readonly number[], channels: number, map: (v:number[], i:number)=>Candidate|undefined) {
-  const n=count(data,dims,channels);
-  const out: Candidate[]=[];
-  for(let i=0;i<n;i++){
-    const row=Array.from({length:channels},(_, c)=>data[c*n+i]!);
-    if(row.some(v=>!Number.isFinite(v)) || row[2]!<=0 || row[3]!<=0)continue;
-    const hit=map(row,i);
-    if(hit)out.push(hit);
-  }
-  return out;
-}
 function box(v:number[]): Box {
   const [x,y,w,h]=v as Box;
   return [x-w/2,y-h/2,w,h];
@@ -42,7 +31,14 @@ function box(v:number[]): Box {
 function unbox(x:number,y:number,t:Letterbox): [number,number] { return [(x-t.x)/t.scale,(y-t.y)/t.scale]; }
 
 export function readCubeBoxes(data:Float32Array,dims:readonly number[],t:Letterbox) {
-  return nms(readRows(data,dims,5,(v,i)=>v[4]!>=.42?{box:box(v),label:0,score:v[4]!,ordinal:i}:undefined),.44,20)
+  const n=count(data,dims,5);
+  const rows:Candidate[]=[];
+  for(let i=0;i<n;i++){
+    const x=data[i]!, y=data[n+i]!, w=data[2*n+i]!, h=data[3*n+i]!, score=data[4*n+i]!;
+    if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(w)||!Number.isFinite(h)||!Number.isFinite(score)||w<=0||h<=0||score<.42)continue;
+    rows.push({box:box([x,y,w,h]),label:0,score,ordinal:i});
+  }
+  return nms(rows,.44,20)
     .flatMap(({box:[x,y,w,h],score})=>{
       const [a,b]=unbox(x,y,t),[c,d]=unbox(x+w,y+h,t);
       const rect:Box=[Math.round(Math.max(0,a)),Math.round(Math.max(0,b)),Math.round(Math.min(t.width,c)),Math.round(Math.min(t.height,d))];
@@ -51,15 +47,23 @@ export function readCubeBoxes(data:Float32Array,dims:readonly number[],t:Letterb
 }
 
 export function readPoseOutput(data:Float32Array,dims:readonly number[],t:Letterbox): {points:StickerPoint[];landmarks:GridLandmark[]} {
-  const hits=readRows(data,dims,16,(v,i)=>{
-    let label=0;
-    for(let k=1;k<9;k++)if(v[4+k]!>v[4+label]!)label=k;
-    const score=v[4+label]!;
-    if(score<.5||v[15]!<.55)return;
-    const point=unbox(v[13]!,v[14]!,t);
-    if(point[0]<0||point[1]<0||point[0]>=t.width||point[1]>=t.height)return;
-    return {box:box(v),score,label,point,ordinal:i};
-  });
+  const n=count(data,dims,16);
+  const hits:Candidate[]=[];
+  for(let i=0;i<n;i++){
+    const x=data[i]!, y=data[n+i]!, w=data[2*n+i]!, h=data[3*n+i]!;
+    let finite=Number.isFinite(x)&&Number.isFinite(y)&&Number.isFinite(w)&&Number.isFinite(h);
+    if(finite){
+      for(let c=4;c<16;c++)if(!Number.isFinite(data[c*n+i])){finite=false;break;}
+    }
+    if(!finite||w<=0||h<=0)continue;
+    let label=0, score=data[4*n+i]!;
+    for(let k=1;k<9;k++){const candidate=data[(4+k)*n+i]!;if(candidate>score){score=candidate;label=k;}}
+    const presence=data[15*n+i]!;
+    if(score<.5||presence<.55)continue;
+    const point=unbox(data[13*n+i]!,data[14*n+i]!,t);
+    if(point[0]<0||point[1]<0||point[0]>=t.width||point[1]>=t.height)continue;
+    hits.push({box:box([x,y,w,h]),score,label,point,ordinal:i});
+  }
   const points=nms(hits.filter(v=>v.label>=3),.42,150).map(v=>({x:v.point![0],y:v.point![1],confidence:v.score,color:COLOURS[v.label-3]!}));
   const landmarks=nms(hits.filter(v=>v.label<3),.42,100).map(v=>({x:v.point![0],y:v.point![1],confidence:v.score,kind:v.label as GridLandmark['kind']}));
   return {points,landmarks};

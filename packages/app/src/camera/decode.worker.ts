@@ -13,6 +13,8 @@ export interface DecodeRequest {
   startMs: number;
   stopMs: number;
   preset?: 'standard' | 'fast';
+  /** Optional decode beam width; the fast native path uses a narrower beam. */
+  beam?: number;
   /** The solver's own algorithms (OLL and PLL), tried first for the last layer. */
   ownAlgs?: string[];
   /** How the solver holds the cube to start, as fixed faces (U white, F green, R red, D yellow, L orange, B blue). */
@@ -49,16 +51,17 @@ function startGrip(out: Parameters<typeof startGripFor>[0], o: DecodeRequest['or
   return g >= 0 ? g : undefined;
 }
 
-export function decodeVideoRequest({ observations, scramble, startMs, stopMs, ownAlgs, orientation, cuberPov, povTransform, preset = 'standard' }: DecodeRequest): DecodeReply {
+export function decodeVideoRequest({ observations, scramble, startMs, stopMs, ownAlgs, orientation, cuberPov, povTransform, preset = 'standard', beam }: DecodeRequest): DecodeReply {
   try {
     // The Fast solve path mirrors standalone CLI: trim search observations,
     // but retain the full short tail for browser presentation and finish checks.
     const searchFrames = preset === 'fast'
       ? observations.filter((o) => o.tMs >= startMs - 60 && o.tMs <= stopMs + 100)
       : observations;
+    const beamOption = beam === undefined ? {} : { beam };
     const out = preset === 'fast'
-      ? decodeFastVideo(searchFrames, scramble, { startMs, stopMs, ownAlgs })
-      : decodeRealVideo(observations, scramble, { startMs, stopMs: stopMs + FINISH_GRACE_MS, ownAlgs,
+      ? decodeFastVideo(searchFrames, scramble, { startMs, stopMs, ownAlgs, ...beamOption })
+      : decodeRealVideo(observations, scramble, { startMs, stopMs: stopMs + FINISH_GRACE_MS, ownAlgs, ...beamOption,
       lastLayerHold: (cuberPov || povTransform) ? (path, k) => {
         const t = path.moves[k - 1]!.tMs;
         const camera = cameraPoseTrack(observations, path, startMs, t + 220);

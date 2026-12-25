@@ -153,7 +153,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                 }
                 take.stopping = true
                 let stopMs = (self.now() - take.start).seconds * 1_000
-                self.queue.asyncAfter(deadline: .now() + .milliseconds(1_650)) {
+                self.queue.asyncAfter(deadline: .now() + .milliseconds(1_000)) {
                     self.take = nil
                     guard let writer = take.writer, let input = take.input, let first = take.first, take.count > 1 else {
                         take.writer?.cancelWriting()

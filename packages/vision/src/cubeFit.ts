@@ -470,22 +470,38 @@ export function blur(img: FitImage, r: number): FitImage {
 /** A frame (RGBA or RGB bytes) as a FitImage: luminance and two opponent colour channels, 3 x 3 box blurred. */
 export function toFitImage(data: Uint8Array | Uint8ClampedArray, width: number, height: number, channels = 4): FitImage {
   const n = width * height;
-  const g = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) {
-    const r = data[i * channels]! / 255, gr = data[i * channels + 1]! / 255, b = data[i * channels + 2]! / 255;
-    g[i * 3] = 0.299 * r + 0.587 * gr + 0.114 * b;
-    g[i * 3 + 1] = (r - gr) * 0.5;
-    g[i * 3 + 2] = ((r + gr) / 2 - b) * 0.5;
+  const horizontal = new Float32Array(n * 3);
+  // Convert RGBA -> luminance/opponent and blur horizontally in one pass.
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      let r = 0, gr = 0, b = 0, count = 0;
+      const x0 = x > 0 ? x - 1 : 0, x1 = x + 1 < width ? x + 1 : width - 1;
+      for (let xx = x0; xx <= x1; xx++) {
+        const i = (row + xx) * channels;
+        const rr = data[i]! / 255, gg = data[i + 1]! / 255, bb = data[i + 2]! / 255;
+        r += 0.299 * rr + 0.587 * gg + 0.114 * bb;
+        gr += (rr - gg) * 0.5;
+        b += ((rr + gg) / 2 - bb) * 0.5;
+        count++;
+      }
+      const o = (row + x) * 3;
+      horizontal[o] = r / count;
+      horizontal[o + 1] = gr / count;
+      horizontal[o + 2] = b / count;
+    }
   }
   const out = new Float32Array(n * 3);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    for (let c = 0; c < 3; c++) {
-      let s = 0, m = 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const yy = y + dy, xx = x + dx;
-        if (yy >= 0 && yy < height && xx >= 0 && xx < width) { s += g[(yy * width + xx) * 3 + c]!; m++; }
+  for (let y = 0; y < height; y++) {
+    const y0 = y > 0 ? y - 1 : 0, y1 = y + 1 < height ? y + 1 : height - 1;
+    const count = y1 - y0 + 1;
+    for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 3;
+      for (let c = 0; c < 3; c++) {
+        let sum = 0;
+        for (let yy = y0; yy <= y1; yy++) sum += horizontal[(yy * width + x) * 3 + c]!;
+        out[o + c] = sum / count;
       }
-      out[(y * width + x) * 3 + c] = s / m;
     }
   }
   return { width, height, data: out };

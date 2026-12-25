@@ -107,7 +107,8 @@ final class CubePipeline: @unchecked Sendable {
         }
     }
 
-    func prepare() async throws { _ = try await work { try self.load() } }
+    @discardableResult
+    func prepare() async throws -> String { try await work { try self.load().vision.backend } }
 
     func newScramble() async throws -> String {
         try await work {
@@ -140,7 +141,7 @@ final class CubePipeline: @unchecked Sendable {
         guard accepting else { return }
         lastCameraStamp = (tMs, ProcessInfo.processInfo.systemUptime)
         guard !busy, nextMs.map({ tMs + 2 >= $0 }) ?? true else { return }
-        nextMs = max((nextMs ?? tMs) + 50, tMs)
+        nextMs = max((nextMs ?? tMs) + 100, tMs)
         busy = true
         queue.async {
             defer { self.gate.withLock { self.busy = false } }
@@ -171,7 +172,7 @@ final class CubePipeline: @unchecked Sendable {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw PipelineError.video("No video track was recorded.")
         }
-        let cutoff = stopMs + 1_500
+        let cutoff = stopMs + 1_000
         let timeRange = try? await track.load(.timeRange)
         let durationMs = timeRange?.duration.seconds ?? 0
         let endMs = durationMs.isFinite && durationMs > 0 ? videoStartMs + durationMs * 1_000 : cutoff
@@ -228,7 +229,7 @@ final class CubePipeline: @unchecked Sendable {
             // Repair pass samples at the tracker's 20 Hz design rate, not every
             // camera PTS: live analysis used the same cadence.
             guard tMs > previous else { return true }
-            if let last = lastSampleMs, tMs - last < 50 { return true }
+            if let last = lastSampleMs, tMs - last < 100 { return true }
             lastSampleMs = tMs
             try observe(pixels, tMs, runtime: runtime)
             previous = tMs

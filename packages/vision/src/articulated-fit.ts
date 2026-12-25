@@ -1,6 +1,7 @@
 import type { CameraAxis, FrameObservation, MotionCue, RawFrame, SideReading, ViewSide } from '@cube/contracts';
-import { descend, faceAxes, FACE_NORMALS, facing, lineScore, poseFromQuad, project, rotDistance, SLABS, toFitImage, type CubePose, type Pt, type SlabTurn } from './cubeFit.js';
+import { descend, faceAxes, FACE_NORMALS, facing, lineScore, poseFromQuad, project, rotDistance, SLABS, toFitImage, type CubePose, type FitImage, type Pt, type SlabTurn } from './cubeFit.js';
 import { fitLandmarkFace, type GridLandmark } from './landmark-grid.js';
+import type { FaceFit } from './lattice.js';
 import { applyH } from './lattice.js';
 import { axisRotation, mulMat, mulVec, type Mat3, type Vec3 } from './sim/math.js';
 import { cellOf, sideOf } from './sides.js';
@@ -154,23 +155,17 @@ export function rebasePose(p:CubePose, from:CropTransform, to:CropTransform, w:n
 /** Recover a single articulated cube from typed landmarks plus colour-centre positions.
  * Colour names never enter the geometry objective. A previous frame is only a
  * seed and a weak tie-breaker, not permission to emit an unsupported grid. */
-export function fitArticulated(frame:RawFrame, landmarks:readonly GridLandmark[], stickers:readonly StickerPoint[], options:{frame:number;transform:CropTransform;prior?:PosePrior}):ArticulatedPose|null {
+export function fitArticulated(frame:RawFrame, landmarks:readonly GridLandmark[], stickers:readonly StickerPoint[], options:{frame:number;transform:CropTransform;prior?:PosePrior;fast?:boolean;lines?:boolean}):ArticulatedPose|null {
   const ls=landmarks.filter(good).sort((a,b)=>b.confidence-a.confidence).slice(0,42);
   const ss=stickers.filter(good).slice(0,32);
   if(ls.length<5 || ss.length<3)return null;
   const w=frame.width,h=frame.height;
   const near=options.prior && options.frame>options.prior.frame && options.frame-options.prior.frame<=2
     ? rebasePose(options.prior.pose,options.prior.transform,options.transform,w,h):undefined;
-  const grid=fitLandmarkFace(ls,ss,1);
-  const starts:CubePose[]=[];
-  if(near)starts.push(near);
-  if(grid){
-    const quad=[[-.5,-.5],[2.5,-.5],[2.5,2.5],[-.5,2.5]].map(([u,v])=>applyH(grid.H,u!,v!));
-    starts.push(...poseFromQuad(quad,w,h,near?.f??w*1.6));
-  }
-  if(!starts.length)return null;
-  const img=toFitImage(frame.data,w,h,4);
-  const evaluate=(p:CubePose, stats?:{matched:number;reads:number}):number=>{
+  let img:FitImage|undefined;
+  const getImg=()=>img??(img=toFitImage(frame.data,w,h,4));
+  const linesEnabled=options.lines!==false;
+  const evaluate=(p:CubePose, stats?:{matched:number;reads:number}, useLines=true):number=>{
     if(p.t[2]>-2.8||p.t[2]<-150||p.f<80||p.f>3500||Math.abs(p.turn?.angle??0)>.82)return -1;
     const rs=[p,rotated(p)];
     const visible=rs.map(r=>faces.reduce((m,[,n],i)=>m|(facing(r,n)>.13?1<<i:0),0));
@@ -199,10 +194,83 @@ export function fitArticulated(frame:RawFrame, landmarks:readonly GridLandmark[]
     };
     const l=tally(ls,false), s=tally(ss,true);
     if(stats){stats.matched=l.count;stats.reads=s.count;}
+    const base=.76*l.value+.24*s.value;
     const continuity=near?.R ? .012*Math.min(1,rotDistance(near.R,p.R)) : 0;
-    const lines=lineScore(img,p,{perCell:1,cells:.3,outline:1.2});
-    return .76*l.value+.24*s.value+(Number.isFinite(lines)?.06*lines:0)-continuity;
+    if(!useLines||!linesEnabled)return base-continuity;
+    const lines=lineScore(getImg(),p,{perCell:1,cells:.3,outline:1.2});
+    return base+(Number.isFinite(lines)?.06*lines:0)-continuity;
   };
+  let grid:FaceFit|null=null, gridComputed=false;
+  const getGrid=()=>{
+    if(!gridComputed){ gridComputed=true; grid=fitLandmarkFace(ls,ss,1); }
+    return grid;
+  };
+  const nearStats={matched:0,reads:0};
+  const nearScore=near?evaluate(near,nearStats):null;
+  const finalize=(winner:{pose:CubePose;score:number}, gain:number):ArticulatedPose|null=>{
+    const stats={matched:0,reads:0}; evaluate(winner.pose,stats);
+    if(winner.score<.28||stats.matched<5||stats.reads<3)return null;
+    return {pose:winner.pose,score:winner.score,gain,matched:stats.matched};
+  };
+
+  if(options.fast && near && nearScore!==null){
+    const pitch=near.f/-near.t[2];
+    const nearGood=nearScore>=.86 && nearStats.matched>=8 && nearStats.reads>=8;
+    if(nearGood){
+      const refined=descend(near,evaluate,[.08,.08,.08,pitch*.12,pitch*.12,.05,0],1/2,18);
+      const result=finalize(refined,0);
+      if(result)return result;
+    }
+    // Mid-turn or recovery. Start from the prior pose; only pay for the
+    // landmark homography search when tracking has genuinely lost the cube.
+    const starts:CubePose[]=[near];
+    const weak=nearScore<.38;
+    if(weak){
+      const g=getGrid();
+      if(g){
+        const quad=[[-.5,-.5],[2.5,-.5],[2.5,2.5],[-.5,2.5]].map(([u,v])=>applyH(g.H,u!,v!));
+        starts.push(...poseFromQuad(quad,w,h,near.f));
+      }
+    }
+    const refinedStarts=starts.map(p=>descend(p,evaluate,[.12,.12,.12,pitch*.2,pitch*.2,.09,0],1/2,weak?55:70)).sort((a,b)=>b.score-a.score);
+    const best=refinedStarts[0]!;
+    const screened:{pose:CubePose;score:number}[]=[];
+    const angles=[-.70,-.47,-.25,.25,.47,.70];
+    for(const start of refinedStarts.slice(0,2)){
+      for(const {slab} of candidates)for(const angle of angles){
+        const pose={...start.pose,turn:{...slab,angle}};
+        screened.push({pose,score:evaluate(pose,undefined,false)});
+      }
+    }
+    // Keep the best coarse angle for every slab/sign, then pay for image-line
+    // scoring on those candidates instead of on every angle.
+    const coarseBest=new Map<string,{pose:CubePose;score:number}>();
+    for(const x of screened){
+      const t=x.pose.turn!;const key=`${turnKey(t)}/${Math.sign(t.angle)}`;
+      const prev=coarseBest.get(key);
+      if(!prev||x.score>prev.score)coarseBest.set(key,x);
+    }
+    const shortlist=[...coarseBest.values()];
+    if(linesEnabled)for(const x of shortlist)x.score=evaluate(x.pose);
+    shortlist.sort((a,b)=>b.score-a.score);
+    const top=shortlist.slice(0,2);
+    const refinedTurns=top.map(x=>descend(x.pose,evaluate,[.074,.074,.074,pitch*.12,pitch*.12,.06,.10,.13],1/2,60)).sort((a,b)=>b.score-a.score);
+    const turnBest=refinedTurns[0];
+    const gain=(turnBest?.score??best.score)-best.score;
+    const winner=turnBest&&gain>.041&&Math.abs(turnBest.pose.turn?.angle??0)>.15?turnBest:best;
+    const result=finalize(winner,gain);
+    if(result)return result;
+  }
+
+  // Original full search: first frame, recovery, web callers and failed fast fits.
+  const starts:CubePose[]=[];
+  if(near)starts.push(near);
+  const g=getGrid();
+  if(g){
+    const quad=[[-.5,-.5],[2.5,-.5],[2.5,2.5],[-.5,2.5]].map(([u,v])=>applyH(g.H,u!,v!));
+    starts.push(...poseFromQuad(quad,w,h,near?.f??w*1.6));
+  }
+  if(!starts.length)return null;
   const pitch=starts[0]!.f/-starts[0]!.t[2];
   const steps=[.12,.12,.12,pitch*.20,pitch*.20,.09,.13,0];
   const refined=starts.map(p=>descend(p,evaluate,steps,1/8,230)).sort((a,b)=>b.score-a.score);
@@ -219,7 +287,5 @@ export function fitArticulated(frame:RawFrame, landmarks:readonly GridLandmark[]
   }).slice(0,5).map(x=>descend(x.pose,evaluate,[.074,.074,.074,pitch*.12,pitch*.12,.06,.10,.13],1/10,280)).sort((a,b)=>b.score-a.score)[0];
   const gain=(turnBest?.score??best.score)-best.score;
   const winner=turnBest&&gain>.041&&Math.abs(turnBest.pose.turn?.angle??0)>.15?turnBest:best;
-  const stats={matched:0,reads:0}; evaluate(winner.pose,stats);
-  if(winner.score<.28||stats.matched<5||stats.reads<3)return null;
-  return {pose:winner.pose,score:winner.score,gain,matched:stats.matched};
+  return finalize(winner,gain);
 }

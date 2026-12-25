@@ -117,6 +117,23 @@ export function letterboxRgba(image: RgbaImage, edge: number): ModelLetterbox {
   return render(image, 0, 0, image.width, image.height, edge);
 }
 
+/** Geometry of the 26%-expanded padded crop, without resampling pixels. */
+export function paddedCropGeometry(image: RgbaImage, box: readonly [number, number, number, number], edge: number): { origin: [number, number]; crop: [number, number, number, number]; transform: ModelLetterbox['transform'] } {
+  validate(image, edge);
+  const [x0, y0, x1, y1] = box;
+  if (![x0, y0, x1, y1].every(Number.isFinite) || x1 <= x0 || y1 <= y0) throw new Error('Invalid model crop box');
+  const dx = roundEven((x1 - x0) * .26), dy = roundEven((y1 - y0) * .26);
+  const left = Math.max(0, x0 - dx), top = Math.max(0, y0 - dy);
+  const right = Math.min(image.width, x1 + dx), bottom = Math.min(image.height, y1 + dy);
+  if (right <= left || bottom <= top) throw new Error('Model crop is outside the image');
+  const width = right - left, height = bottom - top;
+  const scale = Math.min(edge / height, edge / width);
+  const resizedWidth = Math.max(1, roundEven(width * scale));
+  const resizedHeight = Math.max(1, roundEven(height * scale));
+  return { origin: [left, top], crop: [left, top, right, bottom],
+    transform: { scale, x: Math.floor((edge - resizedWidth) / 2), y: Math.floor((edge - resizedHeight) / 2), width, height } };
+}
+
 /** Apply model_frames.py padded_crop's 26% expansion and letterbox the crop. */
 export function paddedCropLetterboxRgba(image: RgbaImage, box: readonly [number, number, number, number], edge: number): PaddedModelCrop {
   validate(image, edge);

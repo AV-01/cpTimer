@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { letterboxRgba, paddedCropLetterboxRgba, type RgbaImage } from '../src/model-image.js';
+import { letterboxRgba, paddedCropGeometry, paddedCropLetterboxRgba, type RgbaImage } from '../src/model-image.js';
 
 function image(width: number, height: number, pixel: (x: number, y: number) => [number, number, number, number]): RgbaImage {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -39,4 +39,9 @@ it('matches standalone padded-crop ties-to-even expansion and clamps its origin'
   expect(crop).toEqual([0, 0, 31, 31]); // round(25 * .26) is 6, not JS Math.round's 7
   expect(transform).toEqual({ scale: 4 / 31, x: 0, y: 0, width: 31, height: 31 });
   expect(paddedCropLetterboxRgba(source, [25, 25, 50, 50], 4)).toMatchObject({ origin: [19, 19], crop: [19, 19, 50, 50] });
+});
+it('reports the same padded-crop geometry without producing pixels', () => {
+  const source = image(50, 50, (x, y) => [x, y, x + y, 255]);
+  const full = paddedCropLetterboxRgba(source, [25, 25, 50, 50], 4);
+  expect(paddedCropGeometry(source, [25, 25, 50, 50], 4)).toEqual({ origin: full.origin, crop: full.crop, transform: full.transform });
 });

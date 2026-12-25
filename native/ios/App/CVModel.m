@@ -51,12 +51,19 @@ static void ModelError(NSError **error, NSString *message) {
             ModelError(error, @"This runtime does not provide Core ML.");
             return nil;
         }
+        // Version the cache directory: ORT's CoreML cache key does not hash
+        // the model weights, so a new app version must not reuse old compiled
+        // graphs if a checkpoint changes.
+        NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
+        NSString *version = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"dev";
+        NSString *cache = [cacheRoot stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"CoreMLCache-%@-%ld", version, (long)edge]];
+        [[NSFileManager defaultManager] createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
         if (![options appendCoreMLExecutionProviderWithOptionsV2:@{
             @"ModelFormat": @"MLProgram",
             @"MLComputeUnits": @"All",
             @"RequireStaticInputShapes": @"1",
-            @"ModelCacheDirectory": [NSTemporaryDirectory() stringByAppendingPathComponent:@"CoreMLCache"],
-            @"ProfileComputePlan": @"1",
+            @"ModelCacheDirectory": cache,
         } error:error]) return nil;
     }
     _session = [[ORTSession alloc] initWithEnv:environment modelPath:path sessionOptions:options error:error];
@@ -76,10 +83,9 @@ static void ModelError(NSError **error, NSString *message) {
                                                    shape:@[@1, @3, @(edge), @(edge)] error:error];
     if (!input) return nil;
     _inputs = @{inputs.firstObject: input};
-    // Compile/warm the chosen provider before starting capture. Log Core ML's
-    // partition summary with the run, for diagnostics only.
+    // Compile/warm the chosen provider before starting capture.
     if (![self predict:error]) return nil;
-    _backendDescription = coreML ? @"Core ML (CoreML EP)" : @"CPU";
+    _backendDescription = coreML ? @"Core ML EP" : @"CPU";
     return self;
 }
 

@@ -11,6 +11,15 @@ const seeds = vertices.flatMap(([u,v]) => [1,2].flatMap(a => [1,2].flatMap(b => 
   if (u+a>3 || v+b>3) return [];
   return [{u,v,a,b,kinds:[kind(u,v), kind(u+a,v), kind(u,v+b)]}];
 })));
+// Group seeds by their three landmark classes. The old triple loop tested every
+// seed and rejected mismatched kinds inside; grouping keeps the same seed order
+// per triplet while skipping the incompatible ones entirely.
+const seedsByKinds = new Map<number, typeof seeds>();
+for (const seed of seeds) {
+  const key = seed.kinds[0]! * 9 + seed.kinds[1]! * 3 + seed.kinds[2]!;
+  const group = seedsByKinds.get(key);
+  if (group) group.push(seed); else seedsByKinds.set(key, [seed]);
+}
 const valid = (p: {x:number;y:number;confidence:number}) => [p.x,p.y,p.confidence].every(Number.isFinite) && p.confidence >= .5 && p.confidence <= 1;
 
 /** A bounded search for one visible 3×3 face. Landmark classes identify outer
@@ -48,8 +57,9 @@ export function fitLandmarkFace(landmarks: readonly GridLandmark[], stickers: re
     const near=points.filter(q=>q!==p).sort((a,b)=>Math.hypot(a.x-p.x,a.y-p.y)-Math.hypot(b.x-p.x,b.y-p.y)).slice(0,12);
     for(const q of near) for(const r of near) {
       if(q===r) continue;
-      for(const {u,v,a,b,kinds} of seeds) {
-        if(p.kind!==kinds[0] || q.kind!==kinds[1] || r.kind!==kinds[2]) continue;
+      const compatible = seedsByKinds.get(p.kind * 9 + q.kind * 3 + r.kind);
+      if (!compatible) continue;
+      for(const {u,v,a,b} of compatible) {
         const ax=(q.x-p.x)/(a*scale), ay=(q.y-p.y)/(a*scale), bx=(r.x-p.x)/(b*scale), by=(r.y-p.y)/(b*scale);
         const ua=Math.hypot(ax,ay),vb=Math.hypot(bx,by), det=ax*by-ay*bx;
         // Reflection is redundant. Reject near-collinear or severely foreshortened seeds.

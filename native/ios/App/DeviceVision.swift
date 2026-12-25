@@ -19,18 +19,18 @@ final class DeviceVision {
         }
         self.context = context
         self.core = core
-        do {
-            models = [640: try CVCubeModel(path: directory.appendingPathComponent("cube-bbox-640.onnx").path, edge: 640, coreML: true),
-                      256: try CVCubeModel(path: directory.appendingPathComponent("cube-pose-256.onnx").path, edge: 256, coreML: true)]
-            backend = "ONNX Runtime / Core ML enabled"
-        } catch {
-            let failure = error
+        func load(_ file: String, edge: Int) throws -> (CVCubeModel, String) {
+            let path = directory.appendingPathComponent(file).path
             do {
-                models = [640: try CVCubeModel(path: directory.appendingPathComponent("cube-bbox-640.onnx").path, edge: 640, coreML: false),
-                          256: try CVCubeModel(path: directory.appendingPathComponent("cube-pose-256.onnx").path, edge: 256, coreML: false)]
-                backend = "ONNX Runtime / CPU after \(failure.localizedDescription)"
-            } catch { throw error }
+                return (try CVCubeModel(path: path, edge: edge, coreML: true), "Core ML")
+            } catch {
+                return (try CVCubeModel(path: path, edge: edge, coreML: false), "CPU (\(error.localizedDescription))")
+            }
         }
+        let (box, boxEngine) = try load("cube-bbox-640.onnx", edge: 640)
+        let (pose, poseEngine) = try load("cube-pose-256.onnx", edge: 256)
+        models = [640: box, 256: pose]
+        backend = "detector \(boxEngine) / pose \(poseEngine)"
         let predict: @convention(block) (JSValue, Int32) -> JSValue? = { [weak self] input, edge in
             guard let self else { return nil }
             do { return try self.run(input, edge: Int(edge)) }

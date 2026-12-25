@@ -3,7 +3,7 @@ import { analyse, diagnose, stepCase, stepLabel, toSolveRecord } from '@cube/coa
 import { formatMove } from '@cube/engine';
 import { decodeVideoRequest, type DecodeReply, type DecodeRequest } from '../../packages/app/src/camera/decode.worker.js';
 import { randomTurns } from '../../packages/app/src/scramble/types.js';
-import { letterboxRgba, paddedCropLetterboxRgba } from '../../packages/vision/src/model-image.js';
+import { letterboxRgba, paddedCropGeometry, paddedCropLetterboxRgba } from '../../packages/vision/src/model-image.js';
 import { MODEL_CROP_SIDE, ModelObservationTracker } from '../../packages/vision/src/model-observation.js';
 import { MovingTarget } from '../../packages/vision/src/model-target.js';
 import { readCubeBoxes, readPoseOutput } from '../../packages/vision/src/model-tensors.js';
@@ -45,7 +45,7 @@ function observedSolvedFinish(observations: readonly FrameObservation[], stopMs:
   let confirmations = 0;
   let previous = -Infinity;
   for (const frame of observations) {
-    if (frame.tMs < stopMs - 250 || frame.tMs > stopMs + 1500 || frame.tMs <= previous
+    if (frame.tMs < stopMs - 250 || frame.tMs > stopMs + 1000 || frame.tMs <= previous
         || !frame.cubeFound || frame.midTurn || frame.motion?.some(m => m.confidence > .5)) continue;
     const colors = new Set<string>();
     let contradictions = 0;
@@ -79,11 +79,16 @@ export function reconstruct(observations: FrameObservation[], options: SolveOpti
 // crop/fit/decoder conventions; only the image and model tensors cross the bridge.
 const bridge = globalThis as typeof globalThis & {
   __runCubeModel?: (input: Float32Array, edge: number) => ModelOutput | null;
+  __fitTrace?: (info: unknown) => void;
+  __cubeFast?: boolean;
+  __cubeLines?: boolean;
+  __cubeCapture?: boolean;
   CubeCore?: typeof CubeCore;
 };
 const tracker = new ModelObservationTracker();
 const target = new MovingTarget();
 const tensors = new Map<number, Float32Array>();
+const unusedCrop = new Uint8ClampedArray(MODEL_CROP_SIDE * MODEL_CROP_SIDE * 4);
 let observations: FrameObservation[] = [];
 let lastBox: Box | null = null;
 let sinceDetect = 0;
@@ -131,14 +136,20 @@ export const CubeCore = {
     const roi = paddedCropLetterboxRgba(image, box, 256);
     const { data: raw, dims } = infer(roi.pixels, 256);
     const { points, landmarks } = readPoseOutput(raw, dims, roi.transform);
-    const crop = paddedCropLetterboxRgba(image, box, MODEL_CROP_SIDE);
+    const linesEnabled = bridge.__cubeLines === true;
+    const cropPixels = linesEnabled
+      ? paddedCropLetterboxRgba(image, box, MODEL_CROP_SIDE)
+      : { ...paddedCropGeometry(image, box, MODEL_CROP_SIDE), pixels: unusedCrop };
     function position<P extends { x: number; y: number }>(p: P): P {
-      const { scale, x, y } = crop.transform;
+      const { scale, x, y } = cropPixels.transform;
       return { ...p, x: p.x * scale + x, y: p.y * scale + y };
     }
-    const { observation } = tracker.process({ frame, tMs, box, points: points.map(position),
-      landmarks: landmarks.map(position), rgba: crop.pixels,
-      cropTransform: [...crop.origin, crop.transform.scale, crop.transform.x, crop.transform.y] });
+    const modelPoints = points.map(position);
+    const modelLandmarks = landmarks.map(position);
+    const cropTransform = [...cropPixels.origin, cropPixels.transform.scale, cropPixels.transform.x, cropPixels.transform.y] as [number, number, number, number, number];
+    const { observation } = tracker.process({ frame, tMs, box, points: modelPoints,
+      landmarks: modelLandmarks, rgba: cropPixels.pixels,
+      cropTransform }, { fast: bridge.__cubeFast !== false, ...(linesEnabled ? {} : { lines: false }) });
     if (!observation.cubeFound) lastBox = null;
     observations.push(observation);
   },
@@ -156,9 +167,9 @@ export const CubeCore = {
     return seen >= 2 && stopMs - previous <= 250;
   },
   count: () => observations.length,
-  solve(scramble: string, stopMs: number, top: string, front: string, standard: boolean): string {
+  solve(scramble: string, stopMs: number, top: string, front: string, standard: boolean, beam = 80): string {
     return JSON.stringify(reconstruct(observations, { scramble, stopMs, orientation: { top, front },
-      preset: standard ? 'standard' : 'fast' }));
+      preset: standard ? 'standard' : 'fast', ...(standard ? {} : { beam }) }));
   },
 };
 bridge.CubeCore = CubeCore;

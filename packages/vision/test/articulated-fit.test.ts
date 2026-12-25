@@ -49,6 +49,15 @@ describe('cpTimer articulated fit',()=>{
     expect(Math.abs(Math.abs(t!.pose.turn!.angle)-.45)).toBeLessThan(.12);
     expect(s?.pose.turn).toBeUndefined();
   });
+  it('keeps the fast points-only fit tracking a turning layer and rejecting a false turn',()=>{
+    const prior={pose:base,frame:70,transform:[0,0,1,0,0] as const};
+    const b=fixture(turned), a=fixture(base);
+    const t=fitArticulated(frame,b.landmarks,b.points,{frame:71,transform:prior.transform,prior,fast:true,lines:false});
+    const s=fitArticulated(frame,a.landmarks,a.points,{frame:71,transform:prior.transform,prior,fast:true,lines:false});
+    expect(t?.pose.turn).toBeDefined();
+    expect(Math.abs(Math.abs(t!.pose.turn!.angle)-.45)).toBeLessThan(.2);
+    expect(s?.pose.turn).toBeUndefined();
+  });
   it('does not make up a pose for an empty or lost target',()=>{
     expect(fitArticulated(frame,[],[],{frame:0,transform:[0,0,1,0,0]})).toBeNull();
   });
