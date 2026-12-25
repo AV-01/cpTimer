@@ -1,3 +1,355 @@
+# cpTimer — local phone cube tracker (project context)
+
+This README is the handoff/context document for the cube-tracking work in this
+checkout (`/home/av/cpTimer`, fork `AV-01/cpTimer`). It records the goal, what
+has been tried, what currently works, what is still unknown, and where to edit
+next. The upstream cpTimer README content (run instructions, license) is kept
+at the bottom.
+
+## Goal
+
+Recreate a Cube-Vision-like local tracker for **iPhone 15**:
+
+1. Give the solver a scramble.
+2. Watch their solve with the phone camera.
+3. Reconstruct the moves locally in the browser, ideally in roughly **30 seconds**
+   (current latency is still much higher on tested hardware).
+4. Keep everything on-device: no uploads, no server calls, no LLM/agent calls.
+5. CFOP step breakdown/coaching can come later; this project's current focus is
+   reliable move reconstruction and latency.
+6. It must work offline after the first model download.
+
+Important product constraint from the user: the phone must be fast enough that
+reconstruction feels immediate. The user also asked to explore stronger models,
+weights/quantization, and model-side changes after the frame-pipeline work.
+
+## Current primary implementation
+
+- Repo: `/home/av/cpTimer` (fork `AV-01/cpTimer` of `sixtyfour1016/cpTimer`).
+- Current version in the app: **v1.2.0** (`packages/app/src/version.ts`).
+- Latest pushed commit at handoff: `7e0d580` (`perf: use fp16 WebGPU models with
+  fp32 fallback`). Previous relevant commits: `a821bf2` (frame speed pass),
+  `4e6b66e` (pipeline overlap), `4807a17` (full regression docs).
+- Running local tunnel during the session:
+  **https://petersburg-incidents-determined-olympus.trycloudflare.com**
+  (temporary: laptop `cptimer-static` + `cptimer-tunnel` services must stay up;
+  the URL changes when the tunnel restarts).
+- Local static server: `http://127.0.0.1:5181`, serving
+  `packages/app/dist` via `/tmp/serve-cptimer.mjs`.
+- Build/serve commands:
+  ```sh
+  cd /home/av/cpTimer
+  npm run typecheck
+  npm run build
+  # production build is packages/app/dist
+  python3 -m http.server 5181 --bind 127.0.0.1 --directory packages/app/dist
+  # or the existing supervised cptimer-static service
+  ```
+- On an iPhone, clear the tunnel domain's Safari website data (or reload twice)
+  after a version bump so the service worker picks up the new build. Confirm the
+  top-left badge shows `v1.2.0`.
+
+## Architecture / how reconstruction works
+
+All computation is local in the browser.
+
+### Recording and UI
+
+- cpTimer records the solve in the browser. Since v1.1.6 it records the
+  **oriented preview canvas** (`canvas.captureStream(30)`) rather than the raw
+  camera track, avoiding iOS MediaRecorder rotation/stretch metadata bugs.
+- The solve dialog shows the footage, reconstructed timeline, and the local
+  Coach/CFOP breakdown. Everything is stored in IndexedDB on the device.
+- Scramble, timer, solve history, and the CFOP/coach analysis are local; the
+  coach is deterministic cube analysis, not an LLM.
+
+### Frame reading / vision (`packages/app/src/camera/`)
+
+- `browser-model-observe.ts`:
+  - Decodes the solve window with `mediabunny` (`VideoSampleSink`).
+  - Samples **20 observations/sec on WebGPU** and **15/sec on CPU WASM** using a
+    frame-grid-aware scheduler (preserves ~20 fps on 30 fps recordings).
+  - Skips frames outside the solve window.
+  - Extracts RGBA frames; if `VideoFrame.copyTo` cannot convert YUV to RGBA
+    (Safari), paints the decoded frame to a canvas instead.
+  - Caps upright frames to a **720 px long side** before transferring to the
+    worker (reduces a 1080×1920 frame from ~8.3 MB to ~1.17 MB and avoids full
+    1080p JS resampling).
+  - Keeps one frame in flight: main-thread decode/extraction overlaps worker
+    GPU inference; the worker serializes frames in order.
+- `browser-vision-client.ts`: owns the vision worker; transfers frame buffers;
+  exposes backend (`webgpu`/`wasm`) and WebGPU error.
+- `vision.worker.ts`:
+  - Loads ONNX Runtime Web (vendored under `packages/app/public/vendor/ort/`).
+  - Tries WebGPU; if the adapter exposes `shader-f16`, tries the fp16 checkpoints
+    first and falls back to fp32 if session creation or warmup fails. If no
+    WebGPU adapter or setup fails, falls back to CPU WASM with a visible error
+    reason.
+  - Uses `onnxruntime-web/webgpu` and explicitly sets `ort.env.webgpu.adapter`
+    from one `requestGPUAdapter()` call. Safari fixes require ORT
+    `1.33.0-dev.20261112-74f861c52` (see `package.json`); old 1.23.2 fails on
+    iOS/Safari WebGPU and had a WebKit asyncify memory blowup.
+  - Runs two models:
+    - **bbox** (`cube-bbox-640.onnx` / `.fp16.onnx`): YOLO-class cube detector,
+      640×640 input, dynamic batch/height/width, output `[batch, 5, anchors]`.
+    - **pose** (`cube-pose-256.onnx` / `.fp16.onnx`): keypoint/pose model,
+      256×256 input, output `[1, 16, 1344]`.
+  - Once a cube is detected, reuses the padded box for four frames and
+    reacquires the detector every fifth observation (immediate reacquire if
+    pose fit loses the cube).
+  - Reuses detector/pose input `Tensor`s and Float32 buffers across frames.
+  - Runs `ModelObservationTracker` to fit the articulated cube and emit
+    `FrameObservation`s (visible sides, stickers, pose, `midTurn`, `cubeBox`).
+- Model preprocessing (`packages/vision/src/model-image.ts`,
+  `model-target.ts`): OpenCV-compatible area letterbox/crop; optimized scalar
+  loops with cached motion-target resampling weights.
+
+### Decoder (`packages/decoder/src/`, `packages/app/src/camera/decode.worker.ts`)
+
+- Legal cube-state beam search over 24 camera orientations, using the exact
+  starting scramble and requiring a replay to a solved cube before saving.
+- It is **not** a free-running move classifier; hidden stickers are inferred by
+  cube constraints.
+- `decodeFastVideo` (`packages/decoder/src/fastVideo.ts`): fast path for clean
+  phone footage. Since v1.1.8 the first pass is **uncalibrated (`em: 0`)**; only
+  if that does not reach solved does it run the two colour-confusion EM passes.
+  If still unsolved, `useVideoReconstruct` retries with the `standard`
+  decoder (last-layer algorithm fitting / whole-algorithm constraints) and shows
+  `Working out the moves (thorough pass)…`.
+- `cameraPoseTrack`, `gripsFor`, `cameraTimeline`, and finish checks convert
+  fixed-frame turns into the solver timeline and detect AUF/finish penalties.
+- Diagnostics (`reconstruction-journal.ts`, `webgpu-diagnostics.ts`):
+  - Settings → Vision → Test WebGPU shows adapter/worker checks and the last
+    reconstruction journal.
+  - Failed solves show **Download diagnostics** with timing, backend, frame/cube
+    stats, sampled colour grids, and decoder attempt logs.
+  - Completion line includes `read Xs, solve Ys`.
+
+### Models / caching / deployment
+
+- Original fp32 pins are in `packages/app/src/camera/model-download.ts`
+  (`STOCK_MODELS`): upstream public Magic Stew model URLs, exact byte lengths
+  and SHA-256 digests.
+- fp16 variants (`STOCK_MODELS_FP16`) live in
+  `packages/app/public/models/` (~47 MB total):
+  - `cube-bbox-640.fp16.onnx` — 5,846,385 bytes,
+    SHA-256 `b9dd9b7a9093444cd18195c03545be4115d012c851b24ceb3b4b7f01c1b1eca7`
+  - `cube-pose-256.fp16.onnx` — 42,581,266 bytes,
+    SHA-256 `c2bd9ee048c634553a8bdc4eccacf96599e48b3fd8277079a38d8568180048d8`
+  - Converted with `onnxruntime.transformers.float16.convert_float_to_float16(...,
+    keep_io_types=True)` from the original checkpoints. Model ops are primarily
+    Conv/Mul/Sigmoid/Concat/Add/Resize; float32 I/O is kept so the existing
+    tensor code works.
+- `downloadVerifiedModel` fetches anonymous, no-store, redirect-disallowed
+  bytes, verifies byte length + SHA-256, and stores them in Cache Storage
+  `cptimer-verified-models-v1` keyed by origin + SHA. Models are not precached
+  by the PWA service worker (only app shell/ORT are); they are cached at runtime.
+- `vite.config.ts` PWA precache patterns include JS/CSS/HTML/WASM/JSON/etc., not
+  `.onnx`; keep it that way for the large models.
+- On non-`shader-f16` adapters or fp16 setup failure, the app uses the original
+  fp32 models from GitHub raw URLs.
+
+## What has been tried / history
+
+### Earlier approaches in `/home/av/cubed-core`
+
+- Built a local Python/ONNX cubing pipeline (`cubed-core`), including a headless
+  CPU worker (`0dda0aa feat: add headless single-video decode worker`) and a
+  Colab-oriented worker/notebook. That work was slow and not phone-native, so
+  focus shifted to a browser-local tracker.
+- A Colab T4 benchmark confirmed the raw model inference is not inherently slow:
+  - bbox 640×640: **8.6 ms/run → 116.1 fps**
+  - pose 256×256: **7.0 ms/run → 142.9 fps**
+  - both per frame: **15.6 ms → 64.1 fps**
+  - Real 2227-frame clip on T4: wall 38.3 s (58.2 fps end-to-end including
+    decode+GPU), bbox 6.5 ms, pose 6.9 ms.
+  - Python CPU same models ~82 ms/frame (~12 fps).
+  - Notebook: `docs/colab-gpu-benchmark.ipynb`; results in
+    `docs/GPU-BENCHMARK.md`.
+
+### Magic Stew exploration
+
+- Found **Magic Stew** (`joongpa/magic-stew`, live
+  `https://joongpa.github.io/magic-stew/timer/`), same model author as the
+  checkpoints, with Rust/WASM pose fitting/move search and WebGPU workers.
+- Local build verified a 2× `gtD1s` solve end-to-end: reached **Full
+  reconstruction** in ~72 s on this AMD integrated GPU, 81 moves, final cube
+  solved, using GPU and CPU preprocessing with the GL compositor. Chromium's
+  Vulkan compositor triggered an amdgpu reset on video preview here; iPhone
+  Safari/Metal was not measured. Magic Stew is early beta and its UX confused
+  the user, so cpTimer remained the primary app.
+
+### cpTimer fork milestones and failures
+
+1. **Found cpTimer**, an open-source local speedcubing timer with browser-side
+   WebGPU reconstruction. Started from upstream commit
+   `0c66422`; fork commit `7c42ca4` added 30 fps sampling, outside-window skip,
+   and ORT offline caching.
+2. **CPU fallback** (`257f0b4`): original code hard-failed with "WebGPU is
+   unavailable"; now tries WebGPU, falls back to CPU WASM at 15 fps, and reports
+   the reason. This got reconstruction working on the laptop CPU (slow but
+   functional).
+3. **Safari/iOS failures and fixes**:
+   - `WebGPU API not exposed` on Firefox / no adapter on laptop Chromium: app
+     falls back to CPU; use Chromium with WebGPU flags for laptop GPU.
+   - iPhone "Browser camera vision could not start": that error was calibration
+     (skippable); reconstruction worked separately on WebGPU.
+   - `layout size is invalid`: Safari `VideoFrame.copyTo({format:'RGBA'})`
+     rejects multi-plane YUV with a one-plane layout; fixed (`1e4bd16`) by
+     falling back to canvas `drawImage` + `getImageData` when `copyTo` rejects.
+   - Safari page repeatedly reloaded / crashed during "Reading video (WebGPU)":
+     moved model inference + preprocessing + tracking off the main thread into
+     a dedicated worker (`48b4f11`), upgraded ORT to `1.33.0-dev...` for
+     Safari/WebKit fixes, requested one GPU adapter and passed it explicitly,
+     disabled ConstantFolding to avoid WASM memory blowup, used `simple` buffer
+     caching modes, warmed both sessions before reading, dropped model bytes
+     after session creation, and added a crash-surviving localStorage journal.
+   - iPhone orientation bug: MediaRecorder saved portrait footage stretched
+     sideways; v1.1.6 records the oriented preview canvas instead, verified with
+     a synthetic 540×960 camera stream saving 540×960.
+   - First iPhone real solve with v1.1.6 WebGPU: **Done: 82 moves (WebGPU)
+     (208.4 s)** — successful but too slow. That is the baseline the speed
+     work has been targeting. (The split was not yet visible then.)
+   - A prior failed reconstruction on iPhone reported "did not replay to a
+     solved cube"; v1.1.7 added detailed failure diagnostics and an automatic
+     thorough-decoder retry. Most likely earlier failure involved the old
+     stretched recording; use a fresh recording after v1.1.6.
+4. **Speed pass v1.1.8 (`a821bf2`)**:
+   - WebGPU sampling 30 → 20 observations/sec (CPU stays 15) with a grid-aware
+     scheduler.
+   - 720 px frame cap; Safari canvas path downscales before transfer.
+   - Reused input tensors; removed per-pixel array allocations in resampling;
+     detector reacquisition every 5th observation instead of 3rd.
+   - Quick uncalibrated decode pass before EM passes.
+   - Completion line shows `read`/`solve` split.
+5. **v1.1.9 (`4e6b66e`)**: pipeline overlap of main-thread frame extraction and
+   worker GPU inference (strict worker promise queue); 720 px cap applied to all
+   upright browser paths. Full original 48.36 s `gtD1s` regression at 20 fps:
+   968 observations, read 290.2 s, solve 26.2 s on AMD iGPU, 95-move timeline
+   (14 rotations + 81 face turns; 77 fixed-frame turns after algebraically
+   cancelling adjacent same-face turns), solved.
+6. **v1.2.0 (`7e0d580`)**: fp16 model variants + automatic fp32 fallback.
+   - Standalone WebGPU benchmark on AMD iGPU: pose **126.8 → 86.1 ms/run**,
+     bbox **104.8 → 95.5 ms/run**, session creation **2784 → 482 ms**.
+   - App tail (5.3 s): 13 moves preserved; read **36.6 → 33.7 s**.
+   - fp16 full 2× clip solved (92-move timeline, 78 fixed-frame turns after
+     cancellation; note the 2× clip at 20 fps is half the original temporal
+     resolution, so this is not a direct equality comparison to the 77-turn
+     original fp32 run).
+   - An original-48s fp16 regression was still running when the user asked to
+     wrap up; do not claim its result until observed.
+7. **CPU fallback regression** on v1.1.9: 5.3 s tail, 15 fps → 81 observations,
+   `Done: 13 moves (CPU WASM) (51.4s; read 49.2s, solve 2.1s)`.
+
+### Important test fixtures / references
+
+- Original full 120 fps `gtD1s` demo:
+  `/home/av/cubed-core/workspace/release-assets/gtD1s_decoder-demo-clip_f3919-f9722.mp4`
+  (1080×1920, 48.36 s, 120 fps).
+- Ground truth metadata:
+  `/home/av/cubed-core/apps/lab-web/public/demo/gtd1/ble-ground-truth.json`
+  (scramble `R' L2 F L2 U R D F' U2 L B2 D2 F2 L2 B2 R2 U F2 B2 L2 D`,
+  77 canonical moves, first move frame 120, last frame 5563).
+- 2× sped-up copy: `/tmp/omp-uploads-2402-801f464a/f-ajIUh0/fixture-full.mp4`
+  (23 MB, ~24.2 s; used for faster local regressions).
+- Short tail test: `/tmp/tail.mp4` + `/tmp/tail_scramble.txt` (5.36 s clip,
+  expected 13 moves).
+- Model analysis tooling installed ad hoc:
+  `PYTHONPATH=/tmp/cptimer-onnx-tools` (onnx, onnxruntime,
+  onnxconverter_common), models in `/tmp/cptimer-models/`. These are outside
+  the repo and may disappear.
+
+## Verified / measured facts (current state)
+
+- Full original `gtD1s` 48.36 s at 20 fps WebGPU (v1.1.9): 968 observations
+  (965 cube-found), `read 290.2 s`, `solve 26.2 s`, 77 fixed-frame turns after
+  cancellation, replay solved; AMD integrated GPU.
+- `gtD1s` tail 5.3 s at 20 fps fp16 WebGPU (v1.2.0): 108 observations,
+  `Done: 13 moves (WebGPU) (38.7s; read 33.7s, solve 4.9s)`.
+- `gtD1s` tail 5.3 s at 20 fps fp32 WebGPU (v1.1.9): same 13 moves,
+  read 36.6 s, solve 4.9 s.
+- CPU WASM tail: same 13 moves, read 49.2 s, solve 2.1 s.
+- Colab T4: both models 15.6 ms/frame → 64.1 fps pure inference.
+- iPhone v1.1.6 WebGPU: `Done: 82 moves (WebGPU) (208.4 s)` — the only real
+  phone latency datapoint so far; no read/solve split captured before v1.1.8.
+- Phone hardware `shader-f16` support and fp16 model fallback behavior have
+  **not** been verified on a physical iPhone yet.
+
+## Known limitations / open questions
+
+1. **Latest iPhone measurement is missing.** We need v1.2.0 (or v1.1.9) on the
+   iPhone with the full `Done: ... (read Xs, solve Ys)` line. That split decides
+   whether to optimize frame reading/model inference or the decoder next.
+2. **20 fps / 720 px are quality tradeoffs.** They were chosen for speed and
+   validated on demos, but may reduce accuracy on very fast turns or heavy
+   occlusion. A Fast/Accurate toggle has not been implemented.
+3. **fp16 numeric differences.** The converted models differ slightly from fp32
+   (random-input mean abs diff: bbox 0.033, pose 0.0079). Real-clip testing so
+   far: tail 13 moves identical; 2× full solved with 78 simplified turns vs 77
+   on the original fp32 run (different temporal sampling). Validate on more
+   real solves before treating fp16 as exact.
+4. **Model download source.** fp16 models are served as `/models/...` from the
+   app build and verified by SHA. fp32 fallback downloads from the original
+   upstream GitHub URLs. If the tunnel URL changes, the cached model key is
+   origin-specific and must be downloaded again.
+5. **Decoder performance.** Current beam search runs locally in a worker; the
+   quick path skips EM passes, but deeper decoder optimization is still
+   untouched.
+6. **Safari-specific behavior.** iOS WebGPU/fp16 quirks cannot be exercised
+   from this Linux machine; device testing is required.
+7. **No CFOP-stage tracking accuracy claims.** The Coach output is deterministic
+   post-processing of the reconstructed move list; per-move accuracy against
+   ground truth has not been established for phone footage.
+
+## Suggested next steps (especially for a stronger model / weights)
+
+1. **Get the phone split first** (v1.2.0): run a new solve and send the
+   `Done: ... (read Xs, solve Ys)` line and whether the download status showed
+   `.fp16.onnx` or fp32 fallback.
+2. **Try a stronger / better-speed model**:
+   - Detector/pose interface is narrow: `vision.worker.ts` expects boxes from
+     `readCubeBoxes` and pose points/landmarks from `readPoseOutput`; model
+     preprocessing is `model-image.ts`; observation fitting is
+     `model-observation.ts`. Swapping architectures requires an adapter for
+     those outputs/shapes plus new model pins/bytes/SHA in `model-download.ts`.
+   - bbox ONNX input is dynamic (`[batch,3,height,width]`), so lowering detector
+     resolution (e.g. 480/416) is possible without retraining; measure box
+     accuracy before trusting it. Pose input is fixed 256×256.
+   - fp16 weights are already proven on WebGPU locally; next could be int8 /
+     further quantization, channel-last layouts, WebGPU graph capture, or
+     replacing the detector/pose pair with a stronger single model.
+   - If experimenting with weights, keep the fp32 fallback and always compare
+     decoded moves on the tail + `gtD1s` + real phone clips; do not rely on
+     "replayed to solved" alone as per-move correctness proof.
+3. **Expose Fast/Accurate modes** if accuracy drops on phone: 30 fps / uncapped
+   frame size vs current 20 fps / 720 px, and fp32 vs fp16.
+4. **Decoder:** if `solve` time dominates after the phone split, inspect
+   `decodeFastVideo`/`decodeObservations` beam width, EM iterations, and
+   last-layer fitting.
+5. **README/docs:** keep this file, `docs/PHONE-TRACKER.md`, and
+   `docs/GPU-BENCHMARK.md` updated with real device evidence.
+
+## Working-tree / runtime notes at handoff
+
+- Working tree should be clean on `main` and pushed to `fork/main`. Test fixtures
+  copied into `packages/app/dist/` were removed; model files in
+  `packages/app/public/models/` are tracked (47 MB) and copied to `dist/models`
+  by `npm run build`.
+- Current live services during the session: `cptimer-static` (serves
+  `packages/app/dist` on 127.0.0.1:5181) and `cptimer-tunnel` (Cloudflare quick
+  tunnel). Temporary test browsers/profiles under `/tmp` are not part of the
+  project.
+- Build output `packages/app/dist` is generated; rebuild after source edits.
+- Latest targeted verification run after the fp16 changes:
+  - `npm run typecheck` passed
+  - `npx vitest run packages/app/test/model-download.test.ts packages/decoder/test/fastVideo.test.ts` → 13 passed
+  - fp16 tail end-to-end: 13 moves, solved
+  - live tunnel served `/models/cube-pose-256.fp16.onnx` HTTP 200 (42,581,266 B).
+
+---
+
+## Upstream cpTimer README
+
 # cpTimer
 
 A local-first speedcubing timer with WCA scrambles, solve history, statistics, smart-cube input, and video replay and export.
@@ -10,10 +362,6 @@ Requires Node.js 22 or later and npm.
     npm start
 
 Open the URL printed by Vite. Solves, settings, and recordings are stored in your browser. For a production build, run **npm run build** and serve **packages/app/dist** at the root of an HTTPS origin. **npm run check** runs the TypeScript checks and tests.
-
-## Solve reconstruction
-
-Reconstruct a recorded 3×3 solve from its solve dialog. Inference runs locally in the browser: WebGPU is used when available, and browsers without WebGPU fall back to slower CPU WASM at 15 observations per second. The two pinned stock checkpoints download anonymously and directly from their original public GitHub URLs when needed, and their exact byte lengths and SHA-256 are verified before use. Validated bytes are cached in this browser per origin and pinned SHA-256 for later reconstructions and reloads. cpTimer does not bundle, proxy, or rehost model weights, and solve footage stays in the browser. An internet connection is needed for the initial model downloads. You can also run the [standalone reconstructor](https://github.com/sixtyfour1016/cube-solve-reconstruction) separately and import its JSON.
 
 ## License
 
