@@ -12,7 +12,9 @@ struct GuidedRegion: Equatable {
     let side: Int
 
     init(width: Int, height: Int) {
-        side = max(1, Int((Double(min(width, height)) * Self.fraction).rounded(.down)))
+        // Exact integer arithmetic avoids 0.7 * 720 becoming 503.999... on
+        // Intel and cropping one less pixel than the guide contract.
+        side = max(1, min(width, height) * 7 / 10)
         x = (width - side) / 2
         y = (height - side) / 2
     }
