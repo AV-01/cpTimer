@@ -2,9 +2,7 @@ import AVFoundation
 import Foundation
 
 final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
-    // Matches the native inference ROI: centered, 70% of the raw frame's
-    // shorter dimension. Recording keeps the entire portrait camera frame.
-    static let analysisSquareFraction = GuidedRegion.fraction
+    // The full portrait frame is recorded; inference uses its lower half.
 
     enum Lens: String, Sendable {
         case rear = "Rear", front = "Front"

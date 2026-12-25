@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import SceneKit
 import SwiftUI
 import UIKit
 
@@ -30,7 +31,6 @@ private struct SavedCapture: Codable {
     var sourceCommit: String?
     var profile: String?
     var computeMode: String?
-    var analysisSquareFraction: Double?
     var stopMs: Double?
     var videoStartMs: Double?
     var top: String
@@ -48,10 +48,14 @@ private final class SolveController: ObservableObject {
 
     @Published var stage = Stage.loading
     @Published var scramble = ""
+    @Published private(set) var scrambleFacelets = ""
     @Published var notice: String?
+    @Published var fullError: String?
     @Published var saved: SavedSolve?
     @Published var capture: SavedCapture?
-    @Published private(set) var lens: SolveCamera.Lens = .rear
+    @Published private(set) var lens: SolveCamera.Lens = .front
+    @Published var showingResult = false
+    private var reconstructionCancelled = false
     @Published private(set) var progress = ReconstructionProgress.savingVideo
     @Published private(set) var processingStarted = 0.0
     @Published private(set) var solveClockMs = 0.0
@@ -108,6 +112,7 @@ private final class SolveController: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             scramble = try await pipeline.newScramble()
+            scrambleFacelets = try await pipeline.scramblePreview(scramble)
             let currentLens = lens
             let cameraTask = Task { try await camera.configure(lens: currentLens) }
             do {
@@ -123,7 +128,11 @@ private final class SolveController: ObservableObject {
 
     func nextScramble() async {
         guard stage == .ready else { return }
-        do { scramble = try await pipeline.newScramble(); notice = nil }
+        do {
+            scramble = try await pipeline.newScramble()
+            scrambleFacelets = try await pipeline.scramblePreview(scramble)
+            notice = nil
+        }
         catch { show(error) }
     }
 
@@ -148,16 +157,18 @@ private final class SolveController: ObservableObject {
     func start() async {
         guard stage == .ready, orientationValid, !scramble.isEmpty else { return }
         notice = nil
+        fullError = nil
         stage = .starting
         interrupted = false
+        reconstructionCancelled = false
+        showingResult = false
         do {
             let file = folder.appendingPathComponent(UUID().uuidString + ".mov")
             try await pipeline.begin()
             try await camera.begin(url: file) { [pipeline] in pipeline.offer($0, at: $1) }
             capture = SavedCapture(scramble: scramble, videoName: file.lastPathComponent, createdAt: Date(),
                 appVersion: "\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))",
-                sourceCommit: Bundle.main.sourceCommit, profile: "Guided square", computeMode: "GPU",
-                analysisSquareFraction: SolveCamera.analysisSquareFraction,
+                sourceCommit: Bundle.main.sourceCommit, profile: "Lower half / optical flow / WebKit worker", computeMode: backend,
                 top: top, front: front)
             startClock()
             stage = .recording
@@ -171,6 +182,7 @@ private final class SolveController: ObservableObject {
         processingStarted = ProcessInfo.processInfo.systemUptime
         solveTicker?.cancel()
         stage = .finishing
+        showingResult = !interruption
         do {
             let clip = try await camera.stop()
             solveClockMs = clip.stopMs
@@ -180,11 +192,11 @@ private final class SolveController: ObservableObject {
             capture?.saveVideoMs = (ProcessInfo.processInfo.systemUptime - processingStarted) * 1_000
             progress = .checkingCapture
             try await persistCapture()
-            guard !interrupted else {
-                capture?.error = "Capture was interrupted; no reconstruction was attempted."
+            guard !interrupted, !reconstructionCancelled else {
+                capture?.error = reconstructionCancelled ? "Reconstruction cancelled." : "Capture was interrupted; no reconstruction was attempted."
                 try await persistCapture()
-                notice = "Capture was interrupted. The original local clip and report are available below."
-                stage = .ready
+                notice = reconstructionCancelled ? "Reconstruction cancelled. The original clip is saved." : "Capture was interrupted. The original clip is saved."
+                await restorePreview()
                 return
             }
             await reconstructCapture(thorough: false)
@@ -196,6 +208,7 @@ private final class SolveController: ObservableObject {
 
     func retry(thorough: Bool) async {
         guard stage == .ready, orientationValid, capture?.stopMs != nil else { return }
+        reconstructionCancelled = false
         capture?.top = top
         capture?.front = front
         stage = .finishing
@@ -229,6 +242,13 @@ private final class SolveController: ObservableObject {
                 }
             activity.continuation.finish()
             await updates.value
+            guard !reconstructionCancelled else {
+                capture?.error = "Reconstruction cancelled."
+                try? await persistCapture()
+                notice = "Reconstruction cancelled. The original clip is saved."
+                await restorePreview()
+                return
+            }
             progress = .savingResult
             let savingStarted = ProcessInfo.processInfo.systemUptime
             let result = SavedSolve(scramble: captured.scramble, videoName: captured.videoName, report: report)
@@ -239,7 +259,20 @@ private final class SolveController: ObservableObject {
             try await persistCapture()
             await restorePreview()
             await nextScramble()
-        } catch { await recordFailure(error) }
+        } catch {
+            if reconstructionCancelled {
+                capture?.error = "Reconstruction cancelled."
+                try? await persistCapture()
+                notice = "Reconstruction cancelled. The original clip is saved."
+                await restorePreview()
+            } else { await recordFailure(error) }
+        }
+    }
+
+    func cancelReconstruction() {
+        guard stage == .finishing else { return }
+        reconstructionCancelled = true
+        pipeline.cancel()
     }
 
     private func persistCapture() async throws {
@@ -267,13 +300,26 @@ private final class SolveController: ObservableObject {
 
     private func restorePreview() async {
         do {
-            try await camera.configure(lens: lens)
+            if showingResult { await camera.pauseForProcessing() }
+            else { try await camera.configure(lens: lens) }
             stage = .ready
         } catch { show(error, stage: .failed) }
     }
 
+    func nextSolve() async {
+        guard stage == .ready else { return }
+        stage = .loading
+        do {
+            try await camera.configure(lens: lens)
+            stage = .ready
+            await nextScramble()
+            showingResult = false
+        } catch { show(error, stage: .failed) }
+    }
+
     private func show(_ error: Error, stage: Stage = .ready) {
-        notice = CubePipeline.describe(error)
+        notice = error.localizedDescription
+        fullError = CubePipeline.describe(error)
         self.stage = stage
     }
 }
@@ -281,205 +327,261 @@ private final class SolveController: ObservableObject {
 private struct SolveScreen: View {
     @StateObject private var model = SolveController()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var armed = false
+    @State private var holdStarted: Date?
+    @State private var details = false
+    @State private var reconstruction = false
     @State private var reviewing = false
     @State private var reviewURL: URL?
 
     private let colors = [("U", "White"), ("D", "Yellow"), ("F", "Green"), ("B", "Blue"), ("R", "Red"), ("L", "Orange")]
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("CubeVision").font(.title2.bold())
-                Text("v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))")
-                    .font(.largeTitle.monospacedDigit().bold())
-                    .accessibilityLabel("App version \(Bundle.main.releaseVersionNumber ?? "?"), build \(Bundle.main.buildVersionNumber ?? "?")")
-                Text("Guided square · GPU mode").font(.headline)
-                Text("Commit \(Bundle.main.sourceCommit ?? "local")").font(.caption.monospaced())
-                Text("Scramble with white on top and green in front.").font(.caption)
-                DisclosureGroup("Engine details") {
-                    Text(model.backend).font(.caption.monospaced()).textSelection(.enabled)
-                }
-                if model.stage != .recording && model.stage != .finishing {
-                    Text(model.scramble).font(.body.monospaced()).textSelection(.enabled)
-                }
-                if model.stage == .recording || model.stage == .finishing {
-                    // Elapsed recording time; stays at the final time during processing.
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Solve time").font(.caption)
-                        TimelineView(.periodic(from: .now, by: 0.05)) { _ in
-                            Text(String(format: "%.1f s", model.solveClockMs / 1000)).font(.title2.monospacedDigit().bold())
-                        }
-                    }.accessibilityLabel("Recording clock")
-                }
-                if let notice = model.notice { Text(notice).foregroundStyle(.red).textSelection(.enabled) }
-                controls
-                HStack {
-                    Text("\(model.lens.rawValue) camera").font(.headline)
-                    Spacer()
-                    Button("Switch to \(model.lens.other.rawValue.lowercased()) camera", systemImage: "arrow.triangle.2.circlepath.camera") {
-                        Task { await model.flipCamera() }
-                    }
-                    .disabled(model.stage != .ready)
-                }
-                CameraPreview(session: model.camera.session)
-                    .id(model.lens)
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay {
-                        GeometryReader { geometry in
-                            Rectangle()
-                                .strokeBorder(.white, lineWidth: 2)
-                                .frame(width: geometry.size.width * SolveCamera.analysisSquareFraction,
-                                       height: geometry.size.height * SolveCamera.analysisSquareFraction)
-                                .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-                        }
-                        .allowsHitTesting(false)
-                    }
-                    .clipped()
-                    .accessibilityLabel("\(model.lens.rawValue) camera preview, unmirrored")
-                    .accessibilityHint("The centered square guide is the analysis area.")
-                Text("Center the cube inside the square with a small margin. Keep the whole cube inside throughout the solve. Only the guide is analyzed; the full camera frame is saved for recovery and review.")
-                    .font(.caption)
-                orientation
-                if let capture = model.capture, model.stage != .recording, model.stage != .starting {
-                    captureDetails(capture)
-                }
-                if let solve = model.saved { results(solve) }
-            }.padding()
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if model.showingResult {
+                resultScreen
+            } else {
+                cameraScreen
+            }
         }
+        .background(CoreRuntimeHost().frame(width: 1, height: 1).allowsHitTesting(false))
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
         .task { await model.load() }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { UIApplication.shared.isIdleTimerDisabled = true }
-            if phase == .background {
-                UIApplication.shared.isIdleTimerDisabled = false
-                Task { await model.stop(interruption: true) }
-            }
+            UIApplication.shared.isIdleTimerDisabled = phase == .active
+            if phase != .active { holdStarted = nil; armed = false }
+            if phase == .background { Task { await model.stop(interruption: true) } }
         }
-        .persistentSystemOverlays(.hidden)
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.wasInterruptedNotification, object: model.camera.session)) { _ in
             Task { await model.stop(interruption: true) }
+        }
+        .sheet(isPresented: $details) { detailsScreen }
+        .sheet(isPresented: $reconstruction) {
+            if let solve = model.saved { ReconstructionView(report: solve.report) }
         }
         .sheet(isPresented: $reviewing) {
             if let url = reviewURL { VideoPlayer(player: AVPlayer(url: url)).ignoresSafeArea() }
         }
     }
 
-    @ViewBuilder private var controls: some View {
-        switch model.stage {
-        case .loading: ProgressView("Preparing camera and bundled models…")
-        case .switchingCamera: ProgressView("Switching camera…")
-        case .ready:
-            Button("Start recording") { Task { await model.start() } }
-                .buttonStyle(.borderedProminent).disabled(!model.orientationValid || model.scramble.isEmpty)
-            Button("New scramble") { Task { await model.nextScramble() } }
-            Text("Start with white up and green toward you, or set the starting orientation below. Keep the scrambled cube and the solved finish visible for two frames before setting it down.").font(.caption)
-        case .starting: ProgressView("Starting camera recording…")
-        case .recording: Button("Stop and reconstruct") { Task { await model.stop() } }.buttonStyle(.borderedProminent)
-        case .finishing: ReconstructionStatus(progress: model.progress, started: model.processingStarted)
-        case .failed: Button("Retry setup") { Task { await model.load() } }
-        }
-    }
-
-    private var orientation: some View {
-        DisclosureGroup("Starting orientation · white up / green front by default") {
-            Text("These are the colors facing up and toward YOU at the first turn, not the camera's visible sides. Match how you hold the scrambled cube. For a local retry, set the orientation used in that clip.")
-                .font(.caption)
-            LabeledContent("Top face") {
-                Picker("Top face", selection: $model.top) {
-                    ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
-                }.labelsHidden()
-            }
-            LabeledContent("Face toward you") {
-                Picker("Face toward you", selection: $model.front) {
-                    ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
-                }.labelsHidden()
-            }
-            if !model.orientationValid { Text("Choose two adjacent faces.").font(.caption).foregroundStyle(.red) }
-        }
-        .disabled(model.stage != .ready)
-    }
-
-    private func captureDetails(_ capture: SavedCapture) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Divider()
-            Text("Latest capture · kept on this iPhone").font(.headline)
-            Text(capture.scramble).font(.caption.monospaced()).textSelection(.enabled)
-            if let profile = capture.profile {
-                Text(profile + (capture.computeMode.map { " · \($0) mode" } ?? ""))
-                    .font(.caption)
-            }
-            Text("Files → On My iPhone → CubeVision 1.3 → CubeVision. Nothing is uploaded automatically.")
-                .font(.caption)
-            if let video = model.captureVideo {
-                Button("Play original clip") { reviewURL = video; reviewing = true }
-                ShareLink("Share original clip", item: video)
-            }
-            if let report = model.captureReport {
-                ShareLink("Share local diagnostic report", item: report)
-            }
-            if let timing = capture.saveVideoMs {
-                Text("Save recording: \(timing / 1000, specifier: "%.2f") s").font(.caption.monospacedDigit())
-            }
-            if let timing = capture.saveResultMs {
-                Text("Save solve result: \(timing / 1000, specifier: "%.3f") s").font(.caption.monospacedDigit())
-            }
-            if let pipeline = capture.pipeline {
-                Text("Live: \(pipeline.liveFrames) analyzed / \(pipeline.offeredFrames) offered · \(pipeline.busyDrops) busy drops · \(pipeline.cadenceSkips) cadence skips")
-                    .font(.caption)
-                ForEach(Array(pipeline.stages.enumerated()), id: \.offset) { _, stage in
-                    Text("\(stage.name): \(stage.elapsedMs / 1000, specifier: "%.2f") s · \(stage.frames) frames")
-                        .font(.caption.monospacedDigit())
+    private var cameraScreen: some View {
+        GeometryReader { geometry in
+            ZStack {
+                CameraPreview(session: model.camera.session)
+                    .ignoresSafeArea()
+                CameraGuide(session: model.camera.session)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                Color.clear.contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { _ in
+                            guard model.stage == .ready else { return }
+                            if holdStarted == nil {
+                                let start = Date()
+                                holdStarted = start
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 500_000_000)
+                                    if holdStarted == start && model.stage == .ready && model.orientationValid { armed = true }
+                                }
+                            }
+                        }
+                        .onEnded { _ in
+                            holdStarted = nil
+                            if model.stage == .recording {
+                                Task { await model.stop() }
+                            } else if armed {
+                                armed = false
+                                Task { await model.start() }
+                            }
+                        })
+                VStack {
+                    HStack {
+                        Button { details = true } label: { Image(systemName: "info.circle").font(.title2) }
+                        Spacer()
+                        VStack(spacing: 2) {
+                            Text("CubeVision \(Bundle.main.releaseVersionNumber ?? "?")").font(.caption.bold())
+                            Text("b\(Bundle.main.buildVersionNumber ?? "?") · \(Bundle.main.sourceCommit ?? "local") · FlowWorker")
+                                .font(.system(size: 9, design: .monospaced))
+                        }
+                        Spacer()
+                        Button { Task { await model.flipCamera() } } label: { Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title2) }
+                            .disabled(model.stage != .ready)
+                    }.padding()
+                    if !model.scrambleFacelets.isEmpty && model.stage != .recording {
+                        CubeNet(facelets: model.scrambleFacelets)
+                            .frame(width: 210, height: min(145, geometry.size.height * 0.19))
+                            .padding(8).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    if model.stage == .ready {
+                        Text(model.scramble)
+                            .font(.headline.monospaced()).multilineTextAlignment(.center)
+                            .padding().background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
+                            .padding(.horizontal)
+                        Text("\(colors.first { $0.0 == model.top }?.1 ?? model.top) on top · \(colors.first { $0.0 == model.front }?.1 ?? model.front) facing the camera")
+                            .font(.caption).padding(4).background(.black.opacity(0.7))
+                        Text(armed ? "Release to start" : "Hold to start")
+                            .font(.headline).foregroundStyle(armed ? .green : .white)
+                            .padding(8).background(.black.opacity(0.65), in: Capsule())
+                    } else if model.stage == .recording {
+                        Spacer()
+                        Text(String(format: "%.2f", model.solveClockMs / 1000))
+                            .font(.system(size: 72, weight: .bold, design: .rounded).monospacedDigit())
+                            .shadow(radius: 4)
+                        Text("Tap to stop").font(.caption)
+                    } else if model.stage == .failed {
+                        Button("Retry setup") { Task { await model.load() } }.buttonStyle(.borderedProminent)
+                    } else {
+                        ProgressView(model.stage == .switchingCamera ? "Switching camera…" : "Preparing…")
+                    }
+                    if let notice = model.notice {
+                        Text(notice).font(.caption).padding(8).background(.black.opacity(0.8))
+                    }
+                    Spacer()
                 }
-                DisclosureGroup("Complete engine and observation diagnostics") {
-                    Text(pipeline.backendDetails).font(.caption.monospaced()).textSelection(.enabled)
-                    if let error = pipeline.liveError { Text(error).font(.caption.monospaced()).textSelection(.enabled) }
-                    ForEach(Array(pipeline.observations.enumerated()), id: \.offset) { _, observation in
-                        Text(observation).font(.caption.monospaced()).textSelection(.enabled)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+    }
+
+    private var resultScreen: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                Text("CubeVision \(Bundle.main.releaseVersionNumber ?? "?") · b\(Bundle.main.buildVersionNumber ?? "?") · \(Bundle.main.sourceCommit ?? "local")")
+                    .font(.caption.monospaced())
+                Spacer(minLength: 60)
+                Text(String(format: "%.2f", model.solveClockMs / 1000))
+                    .font(.system(size: 72, weight: .bold, design: .rounded).monospacedDigit())
+                if model.stage == .finishing {
+                    ReconstructionStatus(progress: model.progress, started: model.processingStarted)
+                    Button("Cancel reconstruction") { model.cancelReconstruction() }.buttonStyle(.bordered)
+                } else if let notice = model.notice {
+                    Text(notice).font(.callout)
+                } else if let solve = model.saved, solve.videoName == model.capture?.videoName {
+                    Button("View reconstruction") { reconstruction = true }.buttonStyle(.borderedProminent)
+                    phases(solve.report)
+                }
+                if let video = model.captureVideo { ShareLink("Save / share original video", item: video).buttonStyle(.bordered) }
+                Button("Next solve") { Task { await model.nextSolve() } }
+                .buttonStyle(.borderedProminent).disabled(model.stage != .ready)
+                Button("Details & recovery") { details = true }
+            }.padding()
+        }
+    }
+
+    private func phases(_ report: SolveReport) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(report.phases.enumerated()), id: \.offset) { index, phase in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(phase.label)  \(phase.durationMs / 1000, specifier: "%.2f")s · \(phase.moveCount) moves")
+                        .font(.caption.bold())
+                    Text(phase.algorithm).font(.callout.monospaced()).textSelection(.enabled)
+                }.foregroundStyle(phaseColor(phase.label))
+            }
+            Text("Coach").font(.headline)
+            if report.tips.isEmpty { Text("No clear improvement flagged for this solve.").font(.caption) }
+            ForEach(Array(report.tips.enumerated()), id: \.offset) { _, tip in
+                Text(tip.title).bold()
+                Text(tip.detail).font(.caption)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var detailsScreen: some View {
+        NavigationStack {
+            Form {
+                Section("Setup") {
+                    Text("v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?")) · \(Bundle.main.sourceCommit ?? "local")")
+                    Text("Keep the cube in the lower camera region. Start with the scrambled cube and hold the solved finish visible briefly.")
+                    Picker("Top face", selection: $model.top) {
+                        ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    Picker("Face toward you", selection: $model.front) {
+                        ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    if !model.orientationValid { Text("Choose adjacent faces.").foregroundStyle(.red) }
+                    Button("New scramble") { Task { await model.nextScramble() } }.disabled(model.stage != .ready)
+                    DisclosureGroup("Engine details") { Text(model.backend).font(.caption.monospaced()).textSelection(.enabled) }
+                    if let error = model.fullError {
+                        DisclosureGroup("Full error report") { Text(error).font(.caption.monospaced()).textSelection(.enabled) }
+                    }
+                }
+                if let capture = model.capture {
+                    Section("Latest capture") {
+                        Text(capture.scramble).font(.caption.monospaced())
+                        if let video = model.captureVideo {
+                            Button("Play original clip") { reviewURL = video; details = false; reviewing = true }
+                            ShareLink("Share original clip", item: video)
+                        }
+                        if let report = model.captureReport { ShareLink("Share local diagnostic report", item: report) }
+                        if let error = capture.error {
+                            DisclosureGroup("Full error report") { Text(error).font(.caption.monospaced()).textSelection(.enabled) }
+                            Button("Retry reconstruction") { details = false; model.showingResult = true; Task { await model.retry(thorough: false) } }
+                                .disabled(model.stage != .ready || !model.orientationValid)
+                            if model.canRetryThorough {
+                                Button("Thorough local retry") { details = false; model.showingResult = true; Task { await model.retry(thorough: true) } }
+                                    .disabled(model.stage != .ready || !model.orientationValid)
+                            }
+                        }
+                    }
+                }
+                if let solve = model.saved {
+                    Section("Latest solve") {
+                        Text("\(solve.report.totalMs / 1000, specifier: "%.2f") s · \(solve.report.moves.count) moves")
+                        Button("View reconstruction") { details = false; reconstruction = true }
+                        phases(solve.report)
                     }
                 }
             }
-            if let camera = capture.capture {
-                Text("Camera: \(camera.recordedFrames) recorded / \(camera.receivedFrames) delivered · \(camera.captureDrops) capture drops · \(camera.writerBackpressureDrops) writer drops · max gap \(camera.maxFrameGapMs, specifier: "%.0f") ms")
-                    .font(.caption)
-            }
-            if capture.error != nil, capture.stopMs != nil {
-                Button("Retry clip with selected starting orientation") { Task { await model.retry(thorough: false) } }
-                    .disabled(model.stage != .ready || !model.orientationValid)
-                if model.canRetryThorough {
-                    Button("Thorough local retry (slower)") { Task { await model.retry(thorough: true) } }
-                        .disabled(model.stage != .ready || !model.orientationValid)
-                }
-            }
+            .navigationTitle("Details")
+            .toolbar { Button("Done") { details = false } }
         }
     }
+}
 
-    private func results(_ solve: SavedSolve) -> some View {
-        let report = solve.report
-        return VStack(alignment: .leading, spacing: 8) {
-            Divider()
-            Text("Last solve").font(.headline)
-            Text(solve.scramble).font(.caption.monospaced())
-            Text("\(report.moves.count) moves • solve \(report.totalMs / 1000, specifier: "%.2f") s • \(report.postStopMs / 1000, specifier: "%.2f") s after Stop • \(report.observations) observations")
-            Text(report.backend + (report.replayedVideo ? " • video re-read" : " • processed during recording") + " • v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))").font(.caption)
-            if let penalty = report.penalty, penalty != "OK" { Text(penalty).font(.caption) }
-            Button("Play saved video") { reviewURL = model.savedVideo; reviewing = true }
-            Text(report.moves.map(\.move).joined(separator: " ")).font(.body.monospaced()).textSelection(.enabled)
-            Text(report.moves.map { "\($0.move) \(String(format: "%.2f", max(0, $0.endMs) / 1000))s" }.joined(separator: " · "))
-                .font(.caption.monospaced()).textSelection(.enabled)
-            Text("CFOP").font(.headline)
-            ForEach(Array(report.phases.enumerated()), id: \.offset) { _, phase in
-                let label = [phase.label, phase.caseName].compactMap { $0 }.joined(separator: " · ")
-                Text("\(label) — \(phase.durationMs / 1000, specifier: "%.2f") s, \(phase.moveCount) moves")
-                if !phase.algorithm.isEmpty { Text(phase.algorithm).font(.caption.monospaced()).textSelection(.enabled) }
+private func phaseColor(_ label: String) -> Color {
+    if label == "Cross" { return .white }
+    if label == "OLL" { return .yellow }
+    if label == "PLL" || label == "AUF" { return .red }
+    return .blue
+}
+
+private struct CubeNet: View {
+    let facelets: String
+    private let layout = [[-1, 0, -1, -1], [4, 2, 1, 5], [-1, 3, -1, -1]]
+    private let colors: [Character: Color] = ["U": .white, "R": .red, "F": .green,
+                                              "D": .yellow, "L": .orange, "B": .blue]
+    var body: some View {
+        GeometryReader { geometry in
+            let cell = min(geometry.size.width / 13, geometry.size.height / 10)
+            let letters = Array(facelets)
+            VStack(spacing: cell / 3) {
+                ForEach(0..<3, id: \.self) { row in
+                    HStack(spacing: cell / 3) {
+                        ForEach(0..<4, id: \.self) { column in
+                            let face = layout[row][column]
+                            VStack(spacing: 1) {
+                                ForEach(0..<3, id: \.self) { r in
+                                    HStack(spacing: 1) {
+                                        ForEach(0..<3, id: \.self) { c in
+                                            let index = max(0, face) * 9 + r * 3 + c
+                                            Rectangle()
+                                                .fill(face < 0 || letters.count != 54 ? .clear : colors[letters[index]] ?? .gray)
+                                                .frame(width: cell, height: cell)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            Text("Coach").font(.headline)
-            if report.tips.isEmpty { Text("No clear improvement flagged for this solve.") }
-            ForEach(Array(report.tips.enumerated()), id: \.offset) { _, tip in
-                Text(tip.title).bold()
-                Text(tip.detail)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .accessibilityLabel("Scrambled cube net")
     }
 }
 
@@ -499,9 +601,23 @@ private struct ReconstructionStatus: View {
         }
     }
 
+    private var stageIndex: Int {
+        switch progress {
+        case .savingVideo: 0
+        case .checkingCapture, .findingFrames, .readingVideo: 1
+        case .searchingLive, .searchingReplay, .thoroughSearch: 2
+        case .savingResult: 3
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.headline)
+            HStack(spacing: 4) {
+                ForEach(0..<4) { step in
+                    Capsule().fill(step <= stageIndex ? Color.blue : Color.gray.opacity(0.3)).frame(height: 4)
+                }
+            }.accessibilityLabel("Reconstruction stage \(stageIndex + 1) of 4")
             if case let .readingVideo(fraction, frames) = progress {
                 ProgressView(value: fraction).accessibilityLabel("Video read")
                 Text("\(Int(fraction * 100))% of video read · \(frames) frames analyzed").font(.caption)
@@ -514,6 +630,220 @@ private struct ReconstructionStatus: View {
                 Text("\(seconds) s since Stop").font(.caption.monospacedDigit())
             }
         }
+    }
+}
+
+private struct CameraGuide: UIViewRepresentable {
+    let session: AVCaptureSession
+
+    final class Surface: UIView {
+        var session: AVCaptureSession?
+        override func draw(_ rect: CGRect) {
+            guard let device = (session?.inputs.first as? AVCaptureDeviceInput)?.device,
+                  let context = UIGraphicsGetCurrentContext() else { return }
+            let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            let sourceWidth = CGFloat(min(dimensions.width, dimensions.height))
+            let sourceHeight = CGFloat(max(dimensions.width, dimensions.height))
+            guard sourceWidth > 0, sourceHeight > 0 else { return }
+            let scale = max(bounds.width / sourceWidth, bounds.height / sourceHeight)
+            let width = sourceWidth * scale
+            let height = sourceHeight * scale
+            let x = (bounds.width - width) / 2
+            let y = (bounds.height - height) / 2
+            let region = CGRect(x: x, y: y + height / 2, width: width, height: height / 2)
+            context.setFillColor(UIColor.black.withAlphaComponent(0.48).cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: bounds.width, height: max(0, region.minY)))
+            context.setStrokeColor(UIColor.yellow.cgColor)
+            context.setLineWidth(3)
+            context.stroke(region.insetBy(dx: 1.5, dy: 1.5))
+        }
+    }
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.contentMode = .redraw
+        view.session = session
+        return view
+    }
+    func updateUIView(_ view: Surface, context: Context) {
+        view.session = session
+        view.setNeedsDisplay()
+    }
+}
+
+private struct ReconstructionView: View {
+    let report: SolveReport
+    @Environment(\.dismiss) private var dismiss
+    @State private var index = 0
+    @State private var playing = false
+    @State private var speed = 1.0
+    @State private var position = 0.0
+
+    private var validStates: [String]? {
+        guard let states = report.states, states.count == report.moves.count + 1,
+              states.allSatisfy({ $0.count == 54 }) else { return nil }
+        return states
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    if let states = validStates {
+                        CubeScene(facelets: states[index]).frame(height: 300)
+                        Text(index == 0 ? "Start" : report.moves[index - 1].move)
+                            .font(.largeTitle.bold()).foregroundStyle(.blue)
+                        Text("\(index) / \(report.moves.count) · \(position / 1000, specifier: "%.2f") s")
+                            .font(.caption.monospacedDigit())
+                        TPSGraph(report: report).frame(height: 55)
+                        Slider(value: Binding(get: { position }, set: { value in
+                            position = value
+                            index = report.moves.prefix { $0.endMs <= value }.count
+                        }), in: 0...max(1, report.totalMs))
+                        HStack(spacing: 30) {
+                            Button { step(-1) } label: { Image(systemName: "backward.end.fill") }
+                            Button { playing.toggle() } label: { Image(systemName: playing ? "pause.fill" : "play.fill") }
+                            Button { step(1) } label: { Image(systemName: "forward.end.fill") }
+                        }.buttonStyle(.bordered)
+                        Picker("Speed", selection: $speed) {
+                            ForEach([0.25, 0.5, 1.0, 2.0], id: \.self) { value in
+                                Text("\(value, specifier: "%g")×").tag(value)
+                            }
+                        }.pickerStyle(.segmented)
+                    } else {
+                        Text("Cube state history is unavailable for this solve.")
+                    }
+                    ForEach(Array(report.phases.enumerated()), id: \.offset) { phaseIndex, phase in
+                        VStack(alignment: .leading) {
+                            Text("\(phase.label) · \(phase.moveCount) moves · \(phase.durationMs / 1000, specifier: "%.2f") s").font(.caption.bold())
+                            Text(phase.algorithm).font(.body.monospaced()).textSelection(.enabled)
+                        }.foregroundStyle(phaseColor(phase.label)).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Text(report.moves.enumerated().map { "\($0.offset + 1). \($0.element.move) \(String(format: "%.2f", $0.element.endMs / 1000))s" }.joined(separator: " · "))
+                        .font(.caption.monospaced()).textSelection(.enabled)
+                }.padding()
+            }
+            .navigationTitle("Reconstruction")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+            .task {
+                var previous = ProcessInfo.processInfo.systemUptime
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if playing {
+                        position = min(report.totalMs, position + (now - previous) * 1000 * speed)
+                        index = report.moves.prefix { $0.endMs <= position }.count
+                        if position >= report.totalMs { playing = false }
+                    }
+                    previous = now
+                }
+            }
+        }.preferredColorScheme(.dark)
+    }
+
+    private func step(_ delta: Int) {
+        playing = false
+        index = min(report.moves.count, max(0, index + delta))
+        position = index == 0 ? 0 : max(0, report.moves[index - 1].endMs)
+    }
+}
+
+private struct TPSGraph: View {
+    let report: SolveReport
+    private var bins: [Int] {
+        var result = [Int](repeating: 0, count: max(1, Int(ceil(report.totalMs / 1000))))
+        for move in report.moves where move.endMs >= 0 && !["x", "y", "z"].contains(String(move.move.prefix(1))) {
+            result[min(result.count - 1, Int(move.endMs / 1000))] += 1
+        }
+        return result
+    }
+    var body: some View {
+        let values = bins
+        Canvas { context, size in
+            let duration = max(1, report.totalMs)
+            var elapsed = 0.0
+            for phase in report.phases {
+                let x = size.width * elapsed / duration
+                let width = size.width * phase.durationMs / duration
+                context.fill(Path(CGRect(x: x, y: 0, width: width, height: size.height)),
+                    with: .color(phaseColor(phase.label).opacity(0.25)))
+                elapsed += phase.durationMs
+            }
+            let peak = Double(max(1, values.max() ?? 1))
+            var path = Path()
+            for (index, value) in values.enumerated() {
+                let point = CGPoint(x: size.width * (Double(index) + 0.5) / Double(values.count),
+                                    y: size.height * (1 - Double(value) / peak))
+                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            context.stroke(path, with: .color(.white), lineWidth: 1.5)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .accessibilityLabel("Moves per second, colored by CFOP stage")
+    }
+}
+
+private struct CubeScene: UIViewRepresentable {
+    let facelets: String
+    final class Coordinator {
+        var facelets = ""
+        var materials: [SCNMaterial] = []
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> SCNView {
+        let view = SCNView()
+        view.backgroundColor = .black
+        view.allowsCameraControl = true
+        view.autoenablesDefaultLighting = true
+        let scene = SCNScene()
+        let camera = SCNNode()
+        camera.camera = SCNCamera()
+        camera.position = SCNVector3(5, 4, 6)
+        camera.look(at: SCNVector3Zero)
+        scene.rootNode.addChildNode(camera)
+        let cube = SCNNode()
+        let body = SCNBox(width: 3, height: 3, length: 3, chamferRadius: 0.04)
+        body.firstMaterial?.diffuse.contents = UIColor(white: 0.05, alpha: 1)
+        cube.addChildNode(SCNNode(geometry: body))
+        for face in 0..<6 {
+            for row in 0..<3 {
+                for column in 0..<3 {
+                    let a = Float(column - 1), b = Float(1 - row)
+                    let tile = SCNPlane(width: 0.88, height: 0.88)
+                    let material = SCNMaterial()
+                    material.lightingModel = .constant
+                    tile.materials = [material]
+                    context.coordinator.materials.append(material)
+                    let node = SCNNode(geometry: tile)
+                    switch face {
+                    case 0: node.position = SCNVector3(a, 1.51, -b); node.eulerAngles.x = -.pi / 2
+                    case 1: node.position = SCNVector3(1.51, b, -a); node.eulerAngles.y = .pi / 2
+                    case 2: node.position = SCNVector3(a, b, 1.51)
+                    case 3: node.position = SCNVector3(a, -1.51, b); node.eulerAngles.x = .pi / 2
+                    case 4: node.position = SCNVector3(-1.51, b, a); node.eulerAngles.y = -.pi / 2
+                    default: node.position = SCNVector3(-a, b, -1.51); node.eulerAngles.y = .pi
+                    }
+                    cube.addChildNode(node)
+                }
+            }
+        }
+        scene.rootNode.addChildNode(cube)
+        view.scene = scene
+        view.pointOfView = camera
+        return view
+    }
+
+    func updateUIView(_ view: SCNView, context: Context) {
+        guard context.coordinator.facelets != facelets, facelets.count == 54 else { return }
+        let palette: [Character: UIColor] = ["U": .white, "R": .systemRed, "F": .systemGreen,
+                                           "D": .systemYellow, "L": .systemOrange, "B": .systemBlue]
+        for (material, facelet) in zip(context.coordinator.materials, facelets) {
+            material.diffuse.contents = palette[facelet] ?? .gray
+        }
+        context.coordinator.facelets = facelets
     }
 }
 
@@ -532,8 +862,6 @@ private struct CameraPreview: UIViewRepresentable {
     func makeUIView(context: Context) -> Surface {
         let surface = Surface()
         surface.backgroundColor = .black
-        // A square aspect-fill view shows the centered min(width, height)
-        // square of the physically portrait, unmirrored camera frame.
         surface.preview.videoGravity = .resizeAspectFill
         surface.preview.session = session
         return surface

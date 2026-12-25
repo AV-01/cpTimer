@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { SOLVED_FACELETS, WCA_SCHEME, type Face, type FrameObservation, type ViewSide } from '@cube/contracts';
 import { applyMoves, invertAlg, parseAlg, formatAlg } from '@cube/engine';
-import { CubeCore, GUIDED_EDGE, guidedFrameChanged, reconstruct, reconstructionDiagnostics, summarizeSolve } from '../../../native/ios/core.js';
+import { CubeCore, reconstruct, reconstructionDiagnostics, summarizeSolve } from '../../../native/ios/core.js';
 import cfop from '../../engine/test/fixtures/cfop-solves.json';
 
 const sides: ViewSide[] = ['up', 'right', 'front'];
@@ -10,34 +10,68 @@ const reading = (tMs: number, state: string): FrameObservation => ({ frame: tMs 
     color: WCA_SCHEME[c as Face], confidence: .98,
   })) })) });
 
-it('keeps neural refresh for color movement even when brightness cancels', () => {
-  const reference = new Uint8ClampedArray(GUIDED_EDGE * GUIDED_EDGE * 4).fill(100);
-  const current = reference.slice();
-  expect(guidedFrameChanged(current, reference)).toBe(false);
-  const pixel = 4 * (GUIDED_EDGE + 1);
-  current[pixel] = 130;
-  current[pixel + 1] = 70;
-  expect(guidedFrameChanged(current, reference)).toBe(true);
-  current.set(reference);
-  for (let p = 0; p < current.length; p += 4) {
-    current[p] = current[p + 1] = current[p + 2] = 101;
-  }
-  expect(guidedFrameChanged(current, reference)).toBe(true);
+it('accepts current flow features, validates their boundaries and repairs attempted coverage', () => {
+  CubeCore.reset();
+  expect(JSON.parse(CubeCore.missingRanges(1000))).toEqual([[0, 1000]]);
+  const point = { x: 191.9, y: 0, confidence: .9, color: 'R' as const };
+  CubeCore.observeFlow([point, { x: 10, y: 10, confidence: .8, kind: 0 }], 0, 0);
+  CubeCore.observeFlow([], 1, 200);
+  CubeCore.observeFlow([], 2, 800);
+  expect(JSON.parse(CubeCore.missingRanges(1000))).toEqual([[201, 799]]);
+  expect(CubeCore.liveCoverage(1000)).toBe(false);
+  CubeCore.beginRepair();
+  CubeCore.observeFlow([], 3, 400);
+  CubeCore.observeFlow([], 4, 600);
+  CubeCore.observeFlow([], 5, 600);
+  CubeCore.endRepair();
+  expect(CubeCore.liveCoverage(1000)).toBe(true);
+  expect(JSON.parse(CubeCore.observationSnapshot()).map((o: FrameObservation) => o.tMs)).toEqual([0, 200, 400, 600, 800]);
+  expect(() => CubeCore.observeFlow([{ ...point, x: 192 }], 6, 900)).toThrow();
+  expect(() => CubeCore.observeFlow([{ ...point, y: -1 }], 6, 900)).toThrow();
+  expect(() => CubeCore.observeFlow([{ ...point, color: 'X' as 'R' }], 6, 900)).toThrow();
+  expect(() => CubeCore.observeFlow([{ x: 1, y: 1, confidence: .5, kind: 3 as 0 }], 6, 900)).toThrow();
+});
+
+it('decodes neural model output as features without transferring image pixels', () => {
+  CubeCore.reset();
+  const values = new Float32Array(16);
+  values.set([96, 96, 20, 20, 0, 0, 0, .9, 0, 0, 0, 0, 0, 95, 94, .9]);
+  const raw = btoa(String.fromCharCode(...new Uint8Array(values.buffer)));
+  expect(JSON.parse(CubeCore.observeNeural(raw, [1, 16, 1], 0, 0)))
+    .toEqual([expect.objectContaining({ x: 95, y: 94, color: 'W' })]);
+  expect(CubeCore.count()).toBe(1);
+});
+
+it('counts a failed flow fit and same-frame neural recovery only once', () => {
+  CubeCore.reset();
+  expect(CubeCore.observeFlow([], 0, 100)).toBe(false);
+  const output = btoa(String.fromCharCode(...new Uint8Array(new Float32Array(16).buffer)));
+  CubeCore.observeNeural(output, [1, 16, 1], 0, 100);
+  expect(CubeCore.count()).toBe(1);
+  expect(JSON.parse(CubeCore.diagnostics(200)).finish.confirmations).toBe(0);
 });
 
 it('uses a legal 25-turn practice scramble without a worker or network', () => {
   const moves = parseAlg(CubeCore.scramble());
   expect(moves).toHaveLength(25);
   expect(moves.every(({ family }, i) => 'UDLRFB'.includes(family) && family !== moves[i - 1]?.family)).toBe(true);
+  expect(CubeCore.preview("R U2")).toBe(applyMoves(SOLVED_FACELETS, parseAlg("R U2")));
 });
 
 it('reports the observed solve and rejects absent or inconsistent evidence', () => {
   const options = { scramble: 'R', stopMs: 300, preset: 'fast' as const, orientation: { top: 'U', front: 'F' } };
   const scrambled = applyMoves(SOLVED_FACELETS, parseAlg('R'));
-  expect(reconstruct([reading(0, scrambled), reading(100, scrambled), reading(200, SOLVED_FACELETS),
-    reading(300, SOLVED_FACELETS)], options)?.moves).toEqual([
+  const result = reconstruct([reading(0, scrambled), reading(100, scrambled), reading(200, SOLVED_FACELETS),
+    reading(300, SOLVED_FACELETS)], options);
+  expect(result?.moves).toEqual([
     { move: "z'", startMs: -1, endMs: -1 }, { move: "U'", startMs: 120, endMs: 200 },
   ]);
+  expect(result?.states).toEqual([
+    scrambled,
+    applyMoves(scrambled, parseAlg("z'")),
+    applyMoves(scrambled, parseAlg("z' U'")),
+  ]);
+  expect(result?.states.at(-1)?.match(/(.)\1{8}/g)).toHaveLength(6);
   expect(reconstruct([], options)).toBeNull();
   expect(reconstruct([reading(0, SOLVED_FACELETS), reading(100, SOLVED_FACELETS),
     reading(200, SOLVED_FACELETS), reading(300, SOLVED_FACELETS)], options)).toBeNull();
@@ -108,6 +142,12 @@ it('keeps named CFOP stages and measured coaching feedback from the existing eng
   const result = summarizeSolve(scramble, time, { ok: true, moves, solved: true, cameraPoses: [], finish: null,
     diagnostics: { preset: 'fast', solved: true, replaySolved: true, endStateSolved: true, decodedMoves: moves.length,
       timelineMoves: moves.length, rotations: 0, score: null, lastLayer: null, frames: 0, log: [] } });
+  expect(result?.states).toHaveLength(moves.length + 1);
+  expect(result?.states[0]).toBe(applyMoves(SOLVED_FACELETS, parseAlg(scramble)));
+  for (let i = 0; i < moves.length; i++) {
+    expect(result?.states[i + 1]).toBe(applyMoves(result!.states[i]!, [moves[i]!.move]));
+  }
+  expect(result?.states.at(-1)).toBe(SOLVED_FACELETS);
   expect(result?.phases.map(p => p.label)).toEqual(['Cross', '1st pair', '2nd pair', '3rd pair', '4th pair', 'OLL', 'PLL', 'AUF']);
   expect(result?.phases.find(p => p.label === 'PLL')?.caseName).toBe('T');
   expect(result?.phases.map(p => p.algorithm).filter(Boolean).join(' ')).toBe(formatAlg(moves.map(m => m.move)));

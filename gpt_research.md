@@ -1,6 +1,92 @@
 # Cube-Vision: offline iPhone reconstruction in under 10 seconds
 
-**Decision:** Lead with a standalone native iOS app if both recording and video import must meet the offline latency target. Keep cpTimer’s PWA as the shipping web experience and reference decoder; give a redesigned web path one measured feasibility gate, not another full-model tuning cycle. Neither candidate has demonstrated `<10 s` on an iPhone. This round changes documentation only.
+**Decision:** Lead with standalone iOS; preserve the PWA as the reference and web
+experience. Neither has demonstrated `<10 s` on a physical iPhone. Sections
+1–7 retain the original research scope; the native implementation update below
+supersedes their proposed JavaScriptCore hosting choice.
+
+## Native 1.4 update: tracking, runtime, and the reference recording
+
+**Observed baseline:** the user reports native 1.3 taking more than 300 s, still
+unfinished, for a 47.5 s solve with guided square, 192px pose, detector off and
+Apple Core ML GPU-allowed fp32. This is phone evidence, not an emulator run.
+Without the diagnostic stage/count report it cannot be assigned entirely to
+Core ML or divided by an assumed frame count to infer a model latency.
+
+**Code findings:** numerical pose fitting and legal search still ran inside the
+app's `JSContext`; changing Core ML compute units did not accelerate them.
+Capture backpressure could also lead to an entire second inference pass.
+The old RGB difference gate was not optical flow. A smaller fixed model input
+already existed, so merely drawing a smaller preview was not another model
+speedup. The exact device contribution of each cost remains unmeasured.
+
+**Implemented path:** native lower-half aspect-fit crop and native sparse
+pyramidal Lucas–Kanade tracking, with forward/backward checks, current-color
+patch validation, coverage and geometric rejection. Valid flow emits current
+features, not duplicate observations. Core ML refreshes at 2–10 Hz depending on
+tracking health; flow observations target 20 Hz. A failed track between neural
+slots emits unknown evidence. A same-frame flow rejection plus neural recovery
+counts as one frame, not two solved confirmations. Patch motion can disagree
+with sticker-center motion during rotations; the cube fit then requests
+reacquisition. Fingers, exposure shifts, flat stickers and newly visible faces
+can still force frequent neural calls.
+
+For a 47.5 s clip the nominal 20 Hz observation budget is approximately 950
+attempts, not all 1,425/2,850 source frames at 30/60 fps. A stable 2 Hz neural
+schedule is about 95 calls versus about 475 at the previous 10 Hz: **80% fewer
+calls in that favorable case**, not an 80% wall-time guarantee. With repeated
+loss there may be no neural-call saving, and tracking/fit overhead can dominate.
+Use actual PTS/counts; first/last samples and grace change these totals.
+
+For imports, the applicable bound remains
+`T ≈ Topen + Ndecoded·Cdecode + Nattempted·(Ccrop + Cflow + Cfit/bridge) + Nneural·Cmodel + Tsearch/save`,
+allowing only demonstrated overlap. Source frames skipped by vision may still
+need decoding. For recording, live service must keep up with the selected
+cadence without growing a frame queue; only missing intervals are repaired
+after Stop. There is one app-owned capture frame in flight, not a backlog of
+full frames. No phone thermal or throughput numbers are inferred from Linux
+or simulator measurements.
+
+**Runtime:** SwiftUI remains the native product UI; only the reused numerical
+TS core runs in a local WebKit dedicated worker. The bundled bootstrap, blob
+worker and model require no server, network resource or online license.
+Navigation/resource policy blocks external content. A responsive page can
+terminate its worker during synchronous search and recreate it for the next
+solve; `stopLoading()` alone is not treated as cancellation. WebContent death
+fails pending requests rather than hanging. [Apple's process-termination
+callback](https://developer.apple.com/documentation/webkit/wknavigationdelegate/webviewwebcontentprocessdidterminate(_:))
+and [WebKit's execution-tier documentation](https://docs.webkit.org/Deep%20Dive/JSC/JavaScriptCore.html)
+support this process/runtime distinction, **not a guaranteed JIT tier or
+measured phone speedup**. Runtime secure-context and OS information are exported;
+the worker's document uses an offline HTML string with an HTTPS base URL.
+
+**Hardware:** the parity-qualified fp32 Core ML graph still allows CPU/GPU,
+not ANE. The full-fp16 candidate previously exceeded unchanged coordinate and
+probability error limits. This release isolates tracking/runtime work instead
+of weakening those gates to print an ANE label. It exports ML+tensor,
+crop/flow, bridge time, worker-only fit/search timing, drops, OS, low-power and
+thermal state. Allowed compute units remain distinct from measured placement.
+
+**Reference facts:** frame 26 s shows scramble/net over the upper dimmed camera
+and a full-width lower solve region. Frame 48 s shows an active timer.
+At 69–70 s the result is 38.10 and reconstruction is still cancellable.
+At 74/80/84 s its progress is 27/63/87%; by 88 s it is marked complete.
+Therefore this particular recording does **not** demonstrate under-10-second
+post-stop completion: it remains unfinished at least 15 s after the visible
+69 s result. That is not an excuse for the native 300 s failure or evidence
+against the user's separate offline test. The screen does not identify the
+competitor's detector, model, optical-flow implementation or hardware.
+No cloud inference is assumed.
+
+The visible timer/guide/result/CFOP/replay flow is reimplemented with original
+native UI and cpTimer's verified move states, not proprietary assets. The
+player seeks real facelets and shows timestamped keyframes; it does not claim
+continuous layer animation. Native 1.4 is versioned separately from 1.3;
+preserved IPAs, source-tagged filenames and in-app build/commit identify it.
+Core ML parity, optical-flow drift/occlusion cases, worker interruption,
+cached replay and UI must pass before packaging. Physical-device latency,
+general accuracy and sustained thermal behavior remain separate acceptance
+gates, not simulator claims.
 
 ## 1. Baselines and scope
 

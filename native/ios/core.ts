@@ -6,8 +6,10 @@ import { decodeVideoRequest, type DecodeReply, type DecodeRequest } from '../../
 import { randomTurns } from '../../packages/app/src/scramble/types.js';
 import { MODEL_CROP_SIDE, ModelObservationTracker } from '../../packages/vision/src/model-observation.js';
 import { readPoseOutput } from '../../packages/vision/src/model-tensors.js';
+import type { StickerPoint } from '../../packages/vision/src/weighted-stickers.js';
+import type { GridLandmark } from '../../packages/vision/src/landmark-grid.js';
 
-type ModelOutput = { data: Float32Array; dims: number[] };
+type FlowFeature = { x: number; y: number; confidence: number; color?: 'W' | 'Y' | 'O' | 'R' | 'B' | 'G'; kind?: 0 | 1 | 2 };
 type SolveOptions = Omit<DecodeRequest, 'observations' | 'startMs'>;
 type AcceptedSolve = Extract<DecodeReply, { ok: true }>;
 
@@ -28,7 +30,10 @@ export function summarizeSolve(scramble: string, totalMs: number, result: Accept
     while (phase + 1 < groups.length && endMs > analysis.splits[phase]!.endMs) phase++;
     groups[phase]?.push(formatMove(move));
   }
+  const states = [applyMoves(SOLVED_FACELETS, parseAlg(scramble))];
+  for (const { move } of timed) states.push(applyMoves(states[states.length - 1]!, [move]));
   return {
+    states,
     moves: timed.map(({ move, startMs, endMs }) => ({ move: formatMove(move), startMs, endMs })),
     phases: analysis.splits.map((s, i) => ({ label: stepLabel(s), caseName: stepCase(s),
       durationMs: s.endMs - s.startMs, moveCount: s.moveCount, algorithm: groups[i]!.join(' ') })),
@@ -156,112 +161,105 @@ export function reconstruct(observations: FrameObservation[], options: SolveOpti
   return finish.confirmed ? summarizeSolve(options.scramble, options.stopMs, result) : null;
 }
 
-// Keep native inference synchronous on the analysis queue. JS owns the existing
-// crop/fit/decoder conventions; only the image and model tensors cross the bridge.
-const bridge = globalThis as typeof globalThis & {
-  __runCubeModel?: (input: Float32Array, edge: number) => ModelOutput | null;
-  __fitTrace?: (info: unknown) => void;
-  __cubeFast?: boolean;
-  CubeCore?: typeof CubeCore;
-};
+const bridge = globalThis as typeof globalThis & { CubeCore?: typeof CubeCore };
 const tracker = new ModelObservationTracker();
-const tensors = new Map<number, Float32Array>();
 const unusedCrop = new Uint8ClampedArray(MODEL_CROP_SIDE * MODEL_CROP_SIDE * 4);
 let observations: FrameObservation[] = [];
+let neuralCalls = 0, flowCalls = 0;
+let fitTotalMs = 0, fitPeakMs = 0, fitCalls = 0, lastSearchMs = 0;
 export const GUIDED_EDGE = 192;
-const gateReference = new Uint8ClampedArray(GUIDED_EDGE * GUIDED_EDGE * 4);
-let lastInferenceMs = -Infinity;
-let gatedFrames = 0;
 
-function unchangedGuidedFrame(data: Uint8ClampedArray, tMs: number) {
-  const previous = observations.at(-1);
-  if (!previous?.cubeFound || previous.midTurn || previous.motion?.some(m => m.confidence > .5)
-      || tMs - lastInferenceMs >= 200) return false;
-  return !guidedFrameChanged(data, gateReference);
-}
-
-export function guidedFrameChanged(data: Uint8ClampedArray, reference: Uint8ClampedArray) {
-  let total = 0;
-  // Compare RGB, not just luma: an equal-brightness color swap is still motion.
-  for (let y = 1; y < GUIDED_EDGE; y += 3) {
-    for (let x = 1; x < GUIDED_EDGE; x += 3) {
-      const p = 4 * (y * GUIDED_EDGE + x);
-      for (let c = 0; c < 3; c++) {
-        const delta = Math.abs(data[p + c]! - reference[p + c]!);
-        if (delta > 4) return true;
-        total += delta;
-      }
+function fitFeatures(features: FlowFeature[], frame: number, tMs: number) {
+  const start = performance.now();
+  const scale = MODEL_CROP_SIDE / GUIDED_EDGE;
+  const points: StickerPoint[] = [];
+  const landmarks: GridLandmark[] = [];
+  for (const feature of features) {
+    if (!Number.isFinite(feature.x) || !Number.isFinite(feature.y) ||
+        feature.x < 0 || feature.y < 0 || feature.x >= GUIDED_EDGE || feature.y >= GUIDED_EDGE ||
+        !Number.isFinite(feature.confidence) || feature.confidence < 0 || feature.confidence > 1) {
+      throw new Error('Invalid flow feature coordinates or confidence');
     }
+    const p = { x: feature.x * scale, y: feature.y * scale, confidence: feature.confidence };
+    if (feature.color !== undefined && feature.kind === undefined && ['W','Y','O','R','B','G'].includes(feature.color)) {
+      points.push({ ...p, color: feature.color });
+    } else if (feature.color === undefined && (feature.kind === 0 || feature.kind === 1 || feature.kind === 2)) {
+      landmarks.push({ ...p, kind: feature.kind });
+    } else throw new Error('Invalid flow feature color or kind');
   }
-  return total > 64 * 64 * 3 * .75;
+  const { observation } = tracker.process({ frame, tMs, box: [0, 0, GUIDED_EDGE, GUIDED_EDGE],
+    points, landmarks, rgba: unusedCrop, cropTransform: [0, 0, scale, 0, 0] }, { fast: true, lines: false });
+  // A failed flow fit and its same-frame neural recovery are one measurement,
+  // never two independent confirmations of a solved finish.
+  if (observations.at(-1)?.tMs === tMs) observations[observations.length - 1] = observation;
+  else observations.push(observation);
+  const elapsed = performance.now() - start;
+  fitTotalMs += elapsed; fitPeakMs = Math.max(fitPeakMs, elapsed); fitCalls++;
+  return observation.cubeFound && observation.sides.some(s =>
+    s.stickers.filter(p => p.color && p.confidence >= .5).length >= 4);
 }
 
-function infer(pixels: Uint8ClampedArray, edge: number): ModelOutput {
-  const size = edge * edge;
-  let tensor = tensors.get(edge);
-  if (!tensor) {
-    tensor = new Float32Array(3 * size);
-    tensors.set(edge, tensor);
+function missingRanges(stopMs: number): [number, number][] {
+  const times = observations.map(o => o.tMs).filter(t => Number.isFinite(t) && t >= 0 && t <= stopMs)
+    .sort((a, b) => a - b);
+  if (!times.length) return [[0, stopMs]];
+  const ranges: [number, number][] = [];
+  let previous = times[0]!;
+  if (previous > 250) ranges.push([0, previous - 1]);
+  for (const t of times.slice(1)) {
+    if (t - previous > 250) ranges.push([previous + 1, t - 1]);
+    previous = t;
   }
-  for (let i = 0, p = 0; i < size; i++, p += 4) {
-    tensor[i] = pixels[p]! / 255;
-    tensor[i + size] = pixels[p + 1]! / 255;
-    tensor[i + 2 * size] = pixels[p + 2]! / 255;
-  }
-  const result = bridge.__runCubeModel?.(tensor, edge);
-  if (!result) throw new Error(`The on-device ${edge}px model could not run.`);
-  return result;
+  if (stopMs - previous > 250) ranges.push([previous + 1, stopMs]);
+  return ranges;
 }
 
 export const CubeCore = {
   scramble: () => randomTurns(Math.random, ['U', 'D', 'L', 'R', 'F', 'B'], 25),
+  preview: (scramble: string) => applyMoves(SOLVED_FACELETS, parseAlg(scramble)),
   reset() {
     tracker.reset();
     observations = [];
     lastAttempt = null;
-    lastInferenceMs = -Infinity;
-    gatedFrames = 0;
+    neuralCalls = flowCalls = 0;
+    fitTotalMs = fitPeakMs = fitCalls = lastSearchMs = 0;
   },
-  observe(data: Uint8ClampedArray, width: number, height: number, frame: number, tMs: number): void {
-    if (width !== GUIDED_EDGE || height !== GUIDED_EDGE || data.length !== width * height * 4) {
-      throw new Error(`Guided analysis requires the ${GUIDED_EDGE}px solve-square crop.`);
-    }
-    if (unchangedGuidedFrame(data, tMs)) { gatedFrames++; return; }
-    const { data: raw, dims } = infer(data, GUIDED_EDGE);
-    lastInferenceMs = tMs;
-    gateReference.set(data);
-    const { points, landmarks } = readPoseOutput(raw, dims, { scale: 1, x: 0, y: 0, width, height });
-    const scale = MODEL_CROP_SIDE / GUIDED_EDGE;
-    function position<P extends { x: number; y: number }>(p: P): P {
-      return { ...p, x: p.x * scale, y: p.y * scale };
-    }
-    const { observation } = tracker.process({
-      frame, tMs, box: [0, 0, width, height],
-      points: points.map(position), landmarks: landmarks.map(position),
-      rgba: unusedCrop, cropTransform: [0, 0, scale, 0, 0],
-    }, { fast: bridge.__cubeFast !== false, lines: false });
-    observations.push(observation);
+  observeNeural(rawBase64: string, dims: number[], frame: number, tMs: number): string {
+    const binary = atob(rawBase64);
+    if (binary.length % 4) throw new Error('Invalid model output bytes');
+    const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+    const { points, landmarks } = readPoseOutput(new Float32Array(bytes.buffer), dims,
+      { scale: 1, x: 0, y: 0, width: GUIDED_EDGE, height: GUIDED_EDGE });
+    const features: FlowFeature[] = [...points, ...landmarks];
+    fitFeatures(features, frame, tMs);
+    neuralCalls++;
+    return JSON.stringify(features);
   },
-  // Late starts, early ends and holes in capture coverage merit a dense scan of
-  // the recorded video before attempting a potentially misleading solved replay.
-  liveCoverage(stopMs: number): boolean {
-    let previous = 0;
-    let seen = 0;
-    for (const frame of observations) {
-      if (frame.tMs < -60 || frame.tMs > stopMs + 100 || !frame.cubeFound || !frame.sides.length) continue;
-      if (frame.tMs - previous > 250) return false;
-      previous = frame.tMs;
-      seen++;
-    }
-    return seen >= 2 && stopMs - previous <= 250;
+  observeFlow(features: FlowFeature[], frame: number, tMs: number): boolean {
+    const usable = fitFeatures(features, frame, tMs);
+    flowCalls++;
+    return usable;
   },
+  beginRepair() { tracker.reset(); },
+  endRepair() {
+    observations.sort((a, b) => a.tMs - b.tMs);
+    observations = observations.filter((o, i) => i === 0 || o.tMs !== observations[i - 1]!.tMs);
+    tracker.reset();
+  },
+  missingRanges: (stopMs: number) => JSON.stringify(missingRanges(stopMs)),
+  liveCoverage: (stopMs: number) => missingRanges(stopMs).length === 0,
   count: () => observations.length,
   observationSnapshot: () => JSON.stringify(observations),
   diagnostics: (stopMs: number) => JSON.stringify({ ...reconstructionDiagnostics(observations, stopMs),
-    profile: 'guided-square-192-gpu', detectorCalls: 0, poseCalls: observations.length, gatedFrames, attempt: lastAttempt }),
+    profile: 'lower-half-flow-webkit-192', detectorCalls: 0, poseCalls: neuralCalls, flowCalls,
+    fitting: { calls: fitCalls, meanMs: fitCalls ? fitTotalMs / fitCalls : 0, maxMs: fitPeakMs },
+    lastSearchMs, attempt: lastAttempt }),
   solve(scramble: string, stopMs: number, top: string, front: string, standard: boolean, beam = 80): string {
-    return JSON.stringify(reconstruct(observations, { scramble, stopMs, orientation: { top, front },
-      preset: standard ? 'standard' : 'fast', ...(standard ? {} : { beam }) }));
+    const start = performance.now();
+    try {
+      return JSON.stringify(reconstruct(observations, { scramble, stopMs, orientation: { top, front },
+        preset: standard ? 'standard' : 'fast', ...(standard ? {} : { beam }) }));
+    } finally { lastSearchMs = performance.now() - start; }
   },
 };
 bridge.CubeCore = CubeCore;

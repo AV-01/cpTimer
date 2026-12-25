@@ -105,11 +105,12 @@ jobs:
           set -euo pipefail
           app="$RUNNER_TEMP/CubeVisionDevice/Build/Products/Release-iphoneos/CubeVision.app"
           rm "$app/Models/parity.json"
-          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision-1.3.0-b5-${GITHUB_SHA:0:7}-GuidedGPU.ipa"
+          python3 -m unittest discover -s native/ios -p 'test_package_ipa.py'
+          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision-1.4.0-b6-${GITHUB_SHA:0:7}-FlowWorker.ipa"
       - uses: actions/upload-artifact@v4
         with:
-          name: CubeVision-v1.3.0-b5-GuidedGPU
-          path: ${{ runner.temp }}/CubeVision-1.3.0-b5-*-GuidedGPU.ipa
+          name: CubeVision-v1.4.0-b6-FlowWorker
+          path: ${{ runner.temp }}/CubeVision-1.4.0-b6-*-FlowWorker.ipa
           if-no-files-found: error
           retention-days: 7
       - name: Capture the simulator app screen
@@ -119,8 +120,8 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           app="$RUNNER_TEMP/CubeVisionSimulator/Build/Products/Release-iphonesimulator/CubeVision.app"
           xcrun simctl install "$device" "$app"
-          xcrun simctl privacy "$device" grant camera com.cptimer.cubevision.v130 || true
-          xcrun simctl launch --terminate-running-process "$device" com.cptimer.cubevision.v130
+          xcrun simctl privacy "$device" grant camera com.cptimer.cubevision.v140 || true
+          xcrun simctl launch --terminate-running-process "$device" com.cptimer.cubevision.v140
           sleep 4
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/CubeVision-screen.png"
       - uses: actions/upload-artifact@v4

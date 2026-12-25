@@ -13,6 +13,7 @@ No uploads, server inference, or agent calls at runtime.
 | --- | ---: | ---: | ---: | ---: |
 | iPhone, WebGPU | 95 | 174.0 s | 160.7 s (92.36%) | 13.2 s |
 | Chromium, CPU WASM | 78 | 204.0 s | 194.7 s (95.44%) | 9.2 s |
+| Native 1.3, 192px / detector off / GPU allowed; 47.5 s recording | — | >300 s, still processing | Not isolated | Not isolated |
 
 Chromium reported `navigator.gpu exists but requestAdapter() returned null
 (secure=true, standalone=false)`. These are separate runs, not paired
@@ -49,50 +50,61 @@ predates the native implementation below; the PWA remains separate.
 
 ## Native iPhone app
 
-`native/cube-vision` contains the sideloadable SwiftUI app. Native **1.3.0 (5),
-Guided square / GPU** uses bundled, ahead-of-time compiled Apple Core ML models,
-not the ONNX Runtime execution-provider bridge. The prior native release's `MLComputeUnits="All"`
-was invalid for its pinned ORT version (`"ALL"` was required), allowing CPU
-fallback before inference. The new path requests GPU execution through Apple's
-typed API and does not silently start a slow ONNX CPU session. Float32 GPU
-compute preserves raw keypoint/confidence parity; the smaller fp16/ANE candidate
-failed those gates and is not shipped. Allowed compute units are not measured
-chip placement.
+`native/cube-vision` contains **1.4.0 (6), FlowWorker**, a standalone SwiftUI app
+for local signing with iloader. Its bundle ID is `com.cptimer.cubevision.v140`;
+the app name, camera/result headers, build number and commit distinguish it
+from 1.3. Older releases and versioned IPAs are preserved. Free signing's
+active-app limit and renewal requirements still apply; no Apple credentials
+enter CI.
 
-The preview is square, with a centered guide covering 70% of its width. Keep the
-cube inside that guide with a small margin. Native analysis crops exactly the
-corresponding square from the camera buffer and resizes it to **192×192**;
-the 640px cube detector is not loaded or called. The pose graph's attention
-shapes, anchor grids and output coordinates are regenerated, not just its input
-label. The full camera frame is still saved for recovery/review. Once the
-recording is finalized, capture/preview is paused during reconstruction to
-avoid competing for GPU/decoder resources, then restored for the next solve.
+**This is an architectural change, not a demonstrated sub-10-second iPhone
+result.** The native >300 s report above is the user's physical-phone run,
+not an emulator measurement. Simulator tests cannot validate phone GPU/ANE
+placement, camera throughput or thermal behavior.
 
-A conservative RGB difference gate skips near-identical stationary frames; it
-never suppresses a refresh once 200 ms has elapsed. Skipped frames are not invented
-observations or independent solved-finish evidence. At 192px, convolutional
-spatial work is 56.25% of the old 256px pose path; this is not a phone latency
-measurement. A 128px candidate was trialed but is not the default: the smaller
-landmark resolution needs broader accuracy coverage first. Geometric fitting,
-legal-move decoding, and CFOP/coach analysis remain local.
+- **Record:** front/back portrait camera, lower-half guide, scramble/net overlay,
+  hold/release to start, visible solve timer and tap to stop. The original
+  full-frame 720p movie stays on disk. Analysis aspect-fits the actual lower-half
+  rectangle into 192×192 with black padding; it does not stretch the cube.
+- **Track:** native sparse pyramidal Lucas–Kanade optical flow targets 20 Hz.
+  Forward/backward consistency, current RGB patches, feature coverage and cube
+  geometry reject drift/occlusion. Neural refresh is forced within 500 ms and
+  on loss, limited to 10 Hz so failed tracking cannot double neural load.
+  Unknown measurements are not copied solved states.
+- **Compute:** crop/tensor preparation, Apple Core ML and flow stay native.
+  Pose fitting, legal-move search and coaching run in a bundled **WebKit
+  dedicated worker**, replacing the app's JavaScriptCore context. No page,
+  worker script, model or inference is fetched. Runtime/secure-context metadata
+  and separate crop, ML+tensor, flow, bridge/fit and search timings are exported.
+  WebKit execution tier is not claimed as measured.
+- **Finish:** retain live observations; repair missing timestamp ranges rather
+  than re-running inference over the whole clip. Retrying orientation/search
+  reuses those observations. Two distinct finish frames, an observed unsolved
+  state and evidence distinguishing the final turn are still required.
+- **Review:** result time, stage progress, actual cancellation via worker
+  termination, colored CFOP/coach, timestamped orbitable cube replay,
+  seek/step/speed controls and TPS graph. Sharing the original clip/diagnostics
+  is explicit. Capture is paused during processing/result review and resumes
+  for the next solve; the screen stays awake while foregrounded.
 
-Versions are deliberately separate: **CubeVision 1.3** uses bundle ID
-`com.cptimer.cubevision.v130`; **Cube-Vision 1.2** keeps the original ID. They
-can coexist when signed with distinct IDs. Free Apple signing still has an
-active-app limit. IPA filenames include version, build, commit and profile;
-release tags preserve older binaries rather than replacing a single download.
+The compiled pose model remains **fp32, CPU/GPU allowed**, not proven ANE
+execution. The earlier full-fp16 candidate failed raw coordinate/probability
+parity; it is not silently substituted. “GPU allowed” describes Core ML policy,
+not a profiler result. Removing a CPU geometry bottleneck and reducing model
+calls are separate optimizations.
 
-The app records locally, preserves the original solve video, and computes moves,
-CFOP splits and deterministic coaching offline. Failure reports and original
-recordings can be shared explicitly or retrieved in Files. A rejection means
-the evidence/search did not verify the sequence, not that the user scrambled
-incorrectly. Sub-10-second real-iPhone reconstruction is not yet established.
+The `Native iPhone device build` workflow compiles/tests the same source on a
+hosted Mac, then packages `CubeVision-1.4.0-b6-<commit>-FlowWorker.ipa`.
+Its `CubeVision-v1.4.0-b6-FlowWorker` artifact is unsigned for iloader.
+Original media is never required in CI: synthetic replay, flow, worker
+cancellation and Apple raw-output parity checks run there. A local labeled
+clip remains opt-in; no user recording is uploaded by the build.
 
-The `Native iPhone device build` workflow exports the pinned checkpoints,
-compares raw model outputs, compiles the Apple models and builds/tests with
-Xcode. Its versioned `CubeVision-v1.3.0-b5-GuidedGPU` artifact is unsigned for local signing in iloader;
-no Apple Account credentials enter CI. Simulator tests verify the Apple runtime
-and replay behavior, not a physical phone's ANE performance or camera.
+**Handoff:** compare the saved `postStopMs` and stage timings on the phone;
+record flow/pose counts, busy drops, repaired ranges and thermal state.
+A timeout, cancellation, rejection or wrong timeline is not a fast success.
+The reference recording establishes the visible workflow, not its internals.
+See [research](gpt_research.md) for budgets, failure modes and evidence limits.
 
 ## Current primary implementation
 

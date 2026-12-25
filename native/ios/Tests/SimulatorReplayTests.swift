@@ -10,7 +10,7 @@ import XCTest
 /// timestamps) into temporary storage with `AVAssetWriter`, then drives the public
 /// `CubePipeline.finish(scramble:stopMs:video:videoStartMs:top:front:progress:)` with
 /// `videoStartMs == 0` and a stop timestamp relative to the clip. The core
-/// (`CubeCore.js`) and both compiled Core ML models are loaded from the app bundle exactly as in
+/// (`CubeCore.js` in a WebKit worker) and the compiled Core ML pose model are loaded exactly as in
 /// production (`prepare()`/`newScramble()`); inference is real and nothing is mocked.
 /// Because the pixels contain no cube, the pipeline must scan the recording and
 /// refuse a result at the finish-evidence gate, without automatically running a
@@ -23,9 +23,9 @@ import XCTest
 /// xcodebuild test -project CubeVision.xcodeproj -scheme CubeVision \
 ///   -destination 'platform=iOS Simulator,name=iPhone 16'
 /// ```
-/// The clip is bounded (16 frames of 160×240 pixels) so the whole test runs in
-/// seconds-to-tens-of-seconds even though every frame goes through the real 640 px
-/// detector on the simulator's Core ML stack.
+/// The clip is bounded to 16 frames of 160×240 pixels. Selected frames use the
+/// actual 192 px pose model rather than
+/// a mocked detector or canned reconstruction.
 ///
 /// Limitations: this verifies the offline replay flow end to end on a simulator with
 /// synthetic pixels. It cannot measure a physical iPhone's ANE or camera timing, so
@@ -87,6 +87,14 @@ final class SimulatorReplayTests: XCTestCase {
         XCTAssertFalse(retryLog.snapshot().contains(.findingFrames), "Orientation retry must reuse already analyzed frames.")
         let retriedDiagnostics = try await pipeline.diagnosticReport()
         XCTAssertEqual(retriedDiagnostics.stages.filter { $0.name == "Video observation" }.count, 1)
+
+        // Cancellation replaces the worker and a new capture can start normally.
+        pipeline.cancel()
+        try await pipeline.begin()
+        let recoveredScramble = try await pipeline.newScramble()
+        XCTAssertFalse(recoveredScramble.isEmpty)
+        let recoveredDiagnostics = try await pipeline.diagnosticReport()
+        XCTAssertEqual(recoveredDiagnostics.liveFrames, 0)
 
         // No export/upload: the clip is kept and nothing is written next to it.
         XCTAssertTrue(FileManager.default.fileExists(atPath: clip.path))

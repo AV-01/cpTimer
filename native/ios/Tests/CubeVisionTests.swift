@@ -1,21 +1,11 @@
 import CoreVideo
-import JavaScriptCore
 import XCTest
 @testable import CubeVision
 
-final class CubeVisionTests: XCTestCase {
-    private func loadCore() throws -> (JSContext, JSValue) {
-        let script = try XCTUnwrap(Bundle.main.url(forResource: "CubeCore", withExtension: "js"))
-        let context = try XCTUnwrap(JSContext())
-        context.evaluateScript(try String(contentsOf: script, encoding: .utf8), withSourceURL: script)
-        XCTAssertNil(context.exception, context.exception?.toString() ?? "")
-        return (context, try XCTUnwrap(context.objectForKeyedSubscript("CubeCore")))
-    }
-
-    func testLocalScrambleUsesLegalFaceTurns() throws {
-        let (context, core) = try loadCore()
-        let scramble = try XCTUnwrap(core.invokeMethod("scramble", withArguments: [])?.toString())
-        XCTAssertNil(context.exception)
+@MainActor final class CubeVisionTests: XCTestCase {
+    func testLocalScrambleUsesLegalFaceTurns() async throws {
+        let core = try await CoreRuntime.make()
+        let scramble = try await core.call("scramble")
         let moves = scramble.split(separator: " ")
         XCTAssertEqual(moves.count, 25)
         for (i, move) in moves.enumerated() {
@@ -35,24 +25,26 @@ final class CubeVisionTests: XCTestCase {
 
     func testGuideMatchesNativeCropForPortraitAndLandscape() {
         let portrait = GuidedRegion(width: 720, height: 1280)
-        XCTAssertEqual(portrait.side, 504)
-        XCTAssertEqual(portrait.x, 108)
-        XCTAssertEqual(portrait.y, 388)
+        XCTAssertEqual(portrait.x, 0); XCTAssertEqual(portrait.y, 640)
+        XCTAssertEqual(portrait.width, 720); XCTAssertEqual(portrait.height, 640)
+        XCTAssertEqual(portrait.fittedWidth, 192); XCTAssertEqual(portrait.fittedHeight, 171)
+        XCTAssertEqual(portrait.padX, 0); XCTAssertEqual(portrait.padY, 10)
         let landscape = GuidedRegion(width: 1280, height: 720)
-        XCTAssertEqual(landscape.side, portrait.side)
-        XCTAssertEqual(landscape.x, portrait.y)
-        XCTAssertEqual(landscape.y, portrait.x)
-        let padded = GuidedRegion(width: 721, height: 1281)
-        XCTAssertGreaterThanOrEqual(padded.x, 0)
-        XCTAssertLessThanOrEqual(padded.x + padded.side, 721)
-        XCTAssertLessThanOrEqual(padded.y + padded.side, 1281)
+        XCTAssertEqual(landscape.x, 0); XCTAssertEqual(landscape.y, 360)
+        XCTAssertEqual(landscape.width, 1280); XCTAssertEqual(landscape.height, 360)
+        XCTAssertEqual(landscape.fittedWidth, 192); XCTAssertEqual(landscape.fittedHeight, 54)
+        XCTAssertEqual(landscape.padX, 0); XCTAssertEqual(landscape.padY, 69)
+        let odd = GuidedRegion(width: 721, height: 1281)
+        XCTAssertEqual(odd.y, 640); XCTAssertEqual(odd.height, 641)
+        XCTAssertEqual(odd.fittedWidth, 192); XCTAssertEqual(odd.fittedHeight, 171)
+        XCTAssertEqual(odd.padX, 0); XCTAssertEqual(odd.padY, 10)
     }
 
-    func testBundledModelsProcessOneUnsolvableCameraFrame() throws {
-        let (context, core) = try loadCore()
+    func testBundledModelsProcessOneUnsolvableCameraFrame() async throws {
+        let core = try await CoreRuntime.make()
         let models = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("Models", isDirectory: true)
-        let vision = try DeviceVision(context: context, models: models)
-        XCTAssertTrue(vision.backend.contains("Core ML"))
+        let vision = try DeviceVision(core: core, models: models)
+        XCTAssertTrue(vision.backend.contains("neural 192"))
         XCTAssertFalse(vision.diagnostics.isEmpty)
         var image: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(nil, 160, 240, kCVPixelFormatType_32BGRA, nil, &image), kCVReturnSuccess)
@@ -60,15 +52,27 @@ final class CubeVisionTests: XCTestCase {
         XCTAssertEqual(CVPixelBufferLockBaseAddress(buffer, []), kCVReturnSuccess)
         if let bytes = CVPixelBufferGetBaseAddress(buffer) { memset(bytes, 0, CVPixelBufferGetDataSize(buffer)) }
         CVPixelBufferUnlockBaseAddress(buffer, [])
-        try vision.observe(buffer, frame: 0, tMs: 0)
-        XCTAssertEqual(core.invokeMethod("count", withArguments: [])?.toInt32(), 1)
-        XCTAssertEqual(core.invokeMethod("solve", withArguments: ["R", 300, "U", "F", false])?.toString(), "null")
-        let text = try XCTUnwrap(core.invokeMethod("diagnostics", withArguments: [300])?.toString())
+        try await vision.observe(buffer, frame: 0, tMs: 0)
+        let count = try await core.call("count")
+        XCTAssertEqual(count, "1")
+        let solve = try await core.call("solve", ["R", 300, "U", "F", false])
+        XCTAssertEqual(solve, "null")
+        let text = try await core.call("diagnostics", [300])
         let diagnostic = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         let attempt = try XCTUnwrap(diagnostic["attempt"] as? [String: Any])
         XCTAssertEqual(attempt["reason"] as? String, "finish-not-observed")
         XCTAssertEqual(diagnostic["cubeFoundFrames"] as? Int, 0)
         XCTAssertEqual(diagnostic["detectorCalls"] as? Int, 0)
         XCTAssertEqual(diagnostic["poseCalls"] as? Int, 1)
+
+        // Poor texture is not allowed to turn a 20 Hz flow stream into 20 Hz ML.
+        try await vision.observe(buffer, frame: 1, tMs: 50)
+        try await vision.observe(buffer, frame: 2, tMs: 100)
+        let after = try await core.call("diagnostics", [300])
+        let budget = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(after.utf8)) as? [String: Any])
+        XCTAssertEqual(budget["poseCalls"] as? Int, 2)
+        XCTAssertEqual(budget["flowCalls"] as? Int, 1)
+        let refused = try await core.call("solve", ["R", 300, "U", "F", false])
+        XCTAssertEqual(refused, "null")
     }
 }

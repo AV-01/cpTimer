@@ -11,9 +11,6 @@ export function buildCore(options = {}) {
     format: 'iife',
     target: 'safari17',
     minify: true,
-    // JavaScriptCore has no DOM TextDecoder. The cube engine only decodes
-    // fixed-length ASCII facelet arrays, so the native host needs no web API.
-    banner: { js: 'if(typeof TextDecoder==="undefined")globalThis.TextDecoder=class{decode(ascii){return String.fromCharCode(...ascii)}};' },
     ...options,
   });
 }
