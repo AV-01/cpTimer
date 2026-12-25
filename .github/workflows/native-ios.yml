@@ -116,10 +116,12 @@ jobs:
         run: |
           set -euo pipefail
           device="${{ steps.simulator.outputs.device }}"
+          # Individual tests still set their own bounded allowances. A global
+          # 60s runner default turned cold simulator startup into a failure
+          # even when every assertion passed.
           xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
             -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
             -parallel-testing-enabled NO -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 120 \
             CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" \
             test-without-building | tee "$RUNNER_TEMP/iphone-simulator.log"
       - name: Package the verified device app

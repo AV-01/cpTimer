@@ -36,6 +36,9 @@ final class SimulatorReplayTests: XCTestCase {
     // MARK: - Synthetic clip replay
 
     func testFinishScansSyntheticClipThenRefusesUnverifiedResult() async throws {
+        // Includes cold simulator WebKit/codec startup, not a phone speed budget.
+        // Keep all replay/refusal/cache/cancellation assertions and a finite cap.
+        executionTimeAllowance = 120
         try requireBundledRuntime()
 
         let folder = FileManager.default.temporaryDirectory
