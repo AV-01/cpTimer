@@ -1,0 +1,76 @@
+name: Native iPhone device build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [native/cube-vision]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - name: Build offline resources
+        run: |
+          npm ci --no-audit --no-fund
+          node native/ios/build-core.mjs
+          node native/ios/prepare-models.mjs
+          bash native/ios/prepare-ort.sh
+          mkdir -p native/ios/Generated/Notices
+          cp LICENSE THIRD_PARTY_NOTICES.md native/ios/Generated/Notices/
+          cp native/ios/Generated/ort/onnxruntime-c/LICENSE native/ios/Generated/Notices/ONNX-Runtime-LICENSE
+      - name: Generate Xcode workspace
+        working-directory: native/ios
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          pod install
+      - name: Compile arm64 iPhone app
+        working-directory: native/ios
+        run: |
+          set -o pipefail
+          xcodebuild -workspace CubeVision.xcworkspace -scheme CubeVision -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/CubeVisionDevice" \
+            CODE_SIGNING_ALLOWED=NO build | tee "$RUNNER_TEMP/iphone-build.log"
+      - name: Package model-free device build
+        run: |
+          set -euo pipefail
+          products="$RUNNER_TEMP/CubeVisionDevice/Build/Products/Release-iphoneos"
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          ditto "$products/CubeVision.app" "$RUNNER_TEMP/unsigned/CubeVision.app"
+          rm -rf "$RUNNER_TEMP/unsigned/CubeVision.app/Models"
+          tar -czf "$RUNNER_TEMP/CubeVision-device-app.tar.gz" -C "$RUNNER_TEMP/unsigned" CubeVision.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CubeVision-device-app
+          path: ${{ runner.temp }}/CubeVision-device-app.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Exercise JavaScriptCore and local models on iOS Simulator
+        working-directory: native/ios
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')
+          test -n "$device"
+          xcodebuild -workspace CubeVision.xcworkspace -scheme CubeVision -configuration Release \
+            -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test | tee "$RUNNER_TEMP/iphone-simulator.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: CubeVision-diagnostics
+          path: ${{ runner.temp }}/iphone-*.log
+          if-no-files-found: ignore
+          retention-days: 7

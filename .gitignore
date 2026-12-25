@@ -31,3 +31,10 @@ tools/msvision/detector.py
 
 # Generated runtime assets from the pinned ONNX Runtime dependency.
 /packages/app/public/vendor/ort/
+
+# Generated native projects, dependency binaries and local sideload packages.
+/native/ios/Generated/
+/native/ios/Pods/
+/native/ios/*.xcodeproj/
+/native/ios/*.xcworkspace/
+/native/ios/*.ipa
