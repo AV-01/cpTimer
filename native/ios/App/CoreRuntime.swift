@@ -153,7 +153,10 @@ final class CoreRuntime: NSObject, WKNavigationDelegate {
           : await globalThis.CubeCore[method](...args);
         self.postMessage({id, value: typeof value === 'string' ? value : JSON.stringify(value ?? null)});
       } catch (error) {
-        self.postMessage({id, error:String(error?.stack ?? error).slice(0, 4000)});
+        // Safari's stack can contain only frames, without the error message.
+        const message = String(error);
+        const detail = error?.stack ? message + ' | ' + String(error.stack) : message;
+        self.postMessage({id, error:detail.slice(0, 4000)});
       }
     };
     """

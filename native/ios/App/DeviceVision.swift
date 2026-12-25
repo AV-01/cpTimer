@@ -157,8 +157,8 @@ final class DeviceVision {
     var diagnostics: String {
         let stages = ["crop", "ML + tensor", "flow", "JS + bridge"].map { name -> String in
             let t = timings[name] ?? Timing()
-            return String(format: "%@: %d, mean %.2fms, max %.2fms", name, t.count,
-                          t.count == 0 ? 0 : t.total / Double(t.count), t.peak)
+            let mean: Double = t.count == 0 ? 0 : t.total / Double(t.count)
+            return "\(name): \(t.count), " + String(format: "mean %.2fms, max %.2fms", mean, t.peak)
         }.joined(separator: "\n")
         return initializationDetails + "\n" + stages + "\n" + lastFlow
     }
