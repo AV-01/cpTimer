@@ -152,7 +152,15 @@ export function decodeFastVideoWith(
     poseOrientations: canGuide,
   };
   const guidedFrames = canGuide ? withOrientationTrack(frames as Observed[]) : frames;
-  const primary = decode(guidedFrames, scramble, fastOptions);
+  // Clean phone footage almost always decodes from raw turns; skip the two
+  // colour-confusion passes on that common path and only pay for them when the
+  // quick pass does not reach a solved replay.
+  const primary = options.em === undefined
+    ? (() => {
+        const quick = decode(guidedFrames, scramble, { ...fastOptions, em: 0 });
+        return quick.solved ? quick : decode(guidedFrames, scramble, fastOptions);
+      })()
+    : decode(guidedFrames, scramble, fastOptions);
   if (primary.solved) return { ...primary, log: [...primary.log, canGuide ? 'fast footage: pose-guided raw turns' : 'fast footage: unassisted raw turns'] };
 
   const fallback = decode(frames, scramble, { ...fastOptions, moveCost: 1.5, poseOrientations: false });

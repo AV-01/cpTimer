@@ -4,11 +4,14 @@ import { createVisionWorker, type VisionBackend, type VisionWorkerHandle } from 
 
 /**
  * Human turns and useful settled poses are well below 30 observations a
- * second. WebGPU samples a 60/120 fps clip at 30 fps; the slower CPU fallback
- * samples at 15 fps to halve inference work. Timestamps stay on the clip clock.
+ * second. WebGPU targets 20 observations/sec; the slower CPU fallback samples
+ * at 15 fps. Timestamps stay on the clip clock. Safari's canvas frame path also
+ * caps the transferred frame's long side, so the worker never resamples a full
+ * 1080p/4K phone recording just to build a 640 px model input.
  */
-const WEBGPU_SAMPLE_INTERVAL_MS = 1000 / 30;
+const WEBGPU_SAMPLE_INTERVAL_MS = 1000 / 20;
 const CPU_SAMPLE_INTERVAL_MS = 1000 / 15;
+const MAX_FRAME_SIDE = 720;
 
 export async function observeBrowserVideo(
   blob: Blob, startMs: number, stopMs: number,
@@ -35,7 +38,7 @@ export async function observeBrowserVideo(
     const frameCanvas = new OffscreenCanvas(1, 1);
     let canvasFrameFallback = false;
     let observedFrame = 0;
-    let lastSampledAt = -Infinity;
+    let nextSampledAt = Number.NaN;
 
     // Decode only the requested solve window. Samples outside it must not pay
     // for model inference (a phone recording can contain a long inspection).
@@ -43,15 +46,25 @@ export async function observeBrowserVideo(
       const tMs = Math.max(0, (sample.timestamp - pts0) * 1000);
       if (tMs < startMs - 0.5) { sample.close(); continue; }
       if (tMs > stopMs + 0.5) { sample.close(); break; }
-      if (tMs - lastSampledAt < sampleIntervalMs) { sample.close(); continue; }
-      lastSampledAt = tMs;
+      // Frame timestamps quantize to the source frame grid (e.g. 33.3 ms), so
+      // schedule against the previous target instead of accumulating a full
+      // interval after each actually sampled frame.
+      if (!Number.isNaN(nextSampledAt) && tMs + 2 < nextSampledAt) { sample.close(); continue; }
+      if (Number.isNaN(nextSampledAt)) nextSampledAt = tMs + sampleIntervalMs;
+      else {
+        const scheduled = nextSampledAt + sampleIntervalMs;
+        nextSampledAt = scheduled < tMs ? tMs + sampleIntervalMs : scheduled;
+      }
       const frameIndex = observedFrame++;
       let image: { width: number; height: number; data: Uint8ClampedArray };
       try {
         const { width, height } = sample.visibleRect;
         if (width < 16 || height < 16 || width * height > 3840 * 2160) throw new Error('Unsupported decoded video size.');
         const videoFrame = sample.toVideoFrame();
+        const upright = !sample.rotation && !sample.flip && width === sample.displayWidth && height === sample.displayHeight;
         let bytes!: Uint8ClampedArray<ArrayBuffer>;
+        let imageWidth = width;
+        let imageHeight = height;
         try {
           if (!canvasFrameFallback) {
             try {
@@ -63,16 +76,19 @@ export async function observeBrowserVideo(
             }
           }
           if (canvasFrameFallback) {
-            if (frameCanvas.width !== width || frameCanvas.height !== height) {
-              frameCanvas.width = width; frameCanvas.height = height;
+            const scale = upright ? Math.min(1, MAX_FRAME_SIDE / Math.max(width, height)) : 1;
+            imageWidth = Math.max(1, Math.round(width * scale));
+            imageHeight = Math.max(1, Math.round(height * scale));
+            if (frameCanvas.width !== imageWidth || frameCanvas.height !== imageHeight) {
+              frameCanvas.width = imageWidth; frameCanvas.height = imageHeight;
             }
             const frameContext = frameCanvas.getContext('2d', { willReadFrequently: true })!;
-            frameContext.drawImage(videoFrame, 0, 0, width, height);
-            bytes = frameContext.getImageData(0, 0, width, height).data;
+            frameContext.drawImage(videoFrame, 0, 0, imageWidth, imageHeight);
+            bytes = frameContext.getImageData(0, 0, imageWidth, imageHeight).data;
           }
-          image = { width, height, data: bytes };
+          image = { width: imageWidth, height: imageHeight, data: bytes };
         } finally { videoFrame.close(); }
-        if (!sample.rotation && !sample.flip && width === sample.displayWidth && height === sample.displayHeight) {
+        if (upright) {
           // Keep the exact VideoFrame RGBA bytes for deterministic model resampling.
         } else {
           if (raw.width !== width || raw.height !== height) { raw.width = width; raw.height = height; }

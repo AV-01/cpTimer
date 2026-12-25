@@ -20,8 +20,13 @@ function roundEven(value: number): number {
   return fraction < .5 ? lower : fraction > .5 ? lower + 1 : lower % 2 === 0 ? lower : lower + 1;
 }
 
+const areaWeightsCache = new Map<string, AxisWeight[]>();
+
 function areaWeights(sourceLength: number, targetLength: number): AxisWeight[] {
-  return Array.from({ length: targetLength }, (_, target) => {
+  const key = `${sourceLength}/${targetLength}`;
+  const cached = areaWeightsCache.get(key);
+  if (cached) return cached;
+  const result = Array.from({ length: targetLength }, (_, target) => {
     const start = target * sourceLength / targetLength;
     const end = (target + 1) * sourceLength / targetLength;
     const first = Math.floor(start), last = Math.ceil(end);
@@ -29,6 +34,9 @@ function areaWeights(sourceLength: number, targetLength: number): AxisWeight[] {
       Math.max(0, Math.min(end, first + i + 1) - Math.max(start, first + i)));
     return { start: first, weights, area: end - start };
   });
+  if (areaWeightsCache.size >= 32) areaWeightsCache.delete(areaWeightsCache.keys().next().value!);
+  areaWeightsCache.set(key, result);
+  return result;
 }
 
 function resizeAreaRgb(image: ArrayLike<number>, width: number, height: number): Uint8Array {
@@ -39,17 +47,22 @@ function resizeAreaRgb(image: ArrayLike<number>, width: number, height: number):
     const yw = vertical[y]!;
     for (let x = 0; x < TARGET_WIDTH; x++) {
       const xw = horizontal[x]!;
-      const sums = [0, 0, 0];
+      let r = 0, g = 0, b = 0;
       for (let dy = 0; dy < yw.weights.length; dy++) {
         const wy = yw.weights[dy]!;
+        const row = 4 * ((yw.start + dy) * width + xw.start);
         for (let dx = 0; dx < xw.weights.length; dx++) {
           const weight = wy * xw.weights[dx]!;
-          const pixel = 4 * ((yw.start + dy) * width + xw.start + dx);
-          for (let c = 0; c < 3; c++) sums[c]! += image[pixel + c]! * weight;
+          const pixel = row + 4 * dx;
+          r += image[pixel]! * weight;
+          g += image[pixel + 1]! * weight;
+          b += image[pixel + 2]! * weight;
         }
       }
       const out = 3 * (y * TARGET_WIDTH + x), area = yw.area * xw.area;
-      for (let c = 0; c < 3; c++) output[out + c] = roundEven(sums[c]! / area);
+      output[out] = roundEven(r / area);
+      output[out + 1] = roundEven(g / area);
+      output[out + 2] = roundEven(b / area);
     }
   }
   return output;

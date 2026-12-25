@@ -22,8 +22,8 @@ export type ReconstructStatus =
   | { stage: 'downloading'; solveId: string; modelName: string; fraction: number; attempt: number; queued: number }
   | { stage: 'loading-models'; solveId: string; modelName: string; fraction: number; queued: number }
   | { stage: 'decoding'; solveId: string; queued: number; backend?: 'webgpu' | 'wasm'; backendError?: string; thorough?: boolean }
-  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; durationMs?: number; backend?: 'webgpu' | 'wasm'; backendError?: string }
-  | { stage: 'failed'; solveId: string; reason: string; durationMs?: number; diagnosticsSaved?: boolean };
+  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; durationMs?: number; readMs?: number; decodeMs?: number; backend?: 'webgpu' | 'wasm'; backendError?: string }
+  | { stage: 'failed'; solveId: string; reason: string; durationMs?: number; readMs?: number; decodeMs?: number; diagnosticsSaved?: boolean };
 
 interface Job { solveId: string; scramble: string }
 
@@ -178,13 +178,13 @@ export function useVideoReconstruct(): VideoReconstruct {
         });
         const durationMs = Math.round(performance.now() - startedAt);
         writeVisionJournal({ stage: 'done', solveId: job.solveId, moves: moves.length, durationMs, readMs, decodeMs, ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}), diagnostics });
-        setStatus({ stage: 'done', solveId: job.solveId, moves: moves.length, solved: reply.solved, finishPenalty, durationMs, ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
+        setStatus({ stage: 'done', solveId: job.solveId, moves: moves.length, solved: reply.solved, finishPenalty, durationMs, ...(readMs !== undefined ? { readMs } : {}), ...(decodeMs !== undefined ? { decodeMs } : {}), ...(backend ? { backend } : {}), ...(backendError ? { backendError } : {}) });
       } catch (err) {
         console.error('reconstruct', job.solveId, err);
         const reason = err instanceof Error ? err.message : String(err);
         const durationMs = Math.round(performance.now() - startedAt);
         writeVisionJournal({ stage: 'failed', solveId: job.solveId, reason, durationMs, ...(readMs !== undefined ? { readMs } : {}), ...(decodeMs !== undefined ? { decodeMs } : {}), ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}), ...(diagnostics ? { diagnostics } : {}) });
-        setStatus({ stage: 'failed', solveId: job.solveId, reason, durationMs, ...(diagnostics ? { diagnosticsSaved: true } : {}) });
+        setStatus({ stage: 'failed', solveId: job.solveId, reason, durationMs, ...(readMs !== undefined ? { readMs } : {}), ...(decodeMs !== undefined ? { decodeMs } : {}), ...(diagnostics ? { diagnosticsSaved: true } : {}) });
       }
       current.current = null;
       persist();
@@ -225,7 +225,13 @@ const backendTag = (s: { backend?: 'webgpu' | 'wasm'; backendError?: string }, v
   return '';
 };
 
-const elapsedText = (ms: number | undefined) => ms === undefined ? '' : ` (${(ms / 1000).toFixed(1)}s)`;
+const elapsedText = (ms: number | undefined, readMs?: number, decodeMs?: number) => {
+  if (ms === undefined) return '';
+  const breakdown = readMs !== undefined || decodeMs !== undefined
+    ? `; read ${((readMs ?? 0) / 1000).toFixed(1)}s, solve ${((decodeMs ?? 0) / 1000).toFixed(1)}s`
+    : '';
+  return ` (${(ms / 1000).toFixed(1)}s${breakdown})`;
+};
 
 /** Short text on how this solve's reconstruction is going or went. */
 export function reconstructNote(s: ReconstructStatus): string | null {
@@ -235,12 +241,12 @@ export function reconstructNote(s: ReconstructStatus): string | null {
     case 'loading-models': return `Loading verified ${s.modelName}…`;
     case 'decoding': return `Working out the moves${s.thorough ? ' (thorough pass)' : ''}…${backendTag(s, true)}`;
     case 'done': {
-      const tag = backendTag(s, true) + elapsedText(s.durationMs);
+      const tag = backendTag(s, true) + elapsedText(s.durationMs, s.readMs, s.decodeMs);
       return s.finishPenalty
         ? `Done: ${s.moves} moves${tag}. ${s.finishPenalty} from the camera finish check.`
         : s.solved ? `Done: ${s.moves} moves${tag}.` : `Done: ${s.moves} moves${tag}, but they don't end solved.`;
     }
-    case 'failed': return `Couldn't reconstruct: ${s.reason}${elapsedText(s.durationMs)}${s.diagnosticsSaved ? ' Diagnostics are saved in Settings → Vision → Test WebGPU.' : ''}`;
+    case 'failed': return `Couldn't reconstruct: ${s.reason}${elapsedText(s.durationMs, s.readMs, s.decodeMs)}${s.diagnosticsSaved ? ' Diagnostics are saved in Settings → Vision → Test WebGPU.' : ''}`;
     default: return null;
   }
 }

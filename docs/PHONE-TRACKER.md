@@ -64,7 +64,7 @@ The fork now:
   'RGBA'})` is unsupported (Safari before WebKit's RGB `copyTo` conversion,
   which reports `layout size is invalid` because decoded frames have multiple
   YUV planes).
-- Shows the app version (`v1.1.7`) in the top bar and Settings › About.
+- Shows the app version (`v1.1.8`) in the top bar and Settings › About.
 - Adds **Settings › Vision › Test WebGPU**, which reports whether the page and
   a Web Worker can obtain a WebGPU adapter, plus secure-context and
   standalone/PWA mode. The reconstruction status also includes the adapter
@@ -94,6 +94,24 @@ The fork now:
   reporting failure. The status shows `Working out the moves (thorough pass)…`.
 - v1.1.6+ records the oriented canvas preview (`canvas.captureStream(30)`),
   avoiding iOS MediaRecorder rotation metadata mismatches.
+- v1.1.8 speed pass:
+  - WebGPU sampling targets 20 observations/sec (CPU WASM stays at 15), with a
+    frame-grid-aware scheduler so 30 fps camera recordings keep a 20 fps
+    average instead of dropping to 15.
+  - Safari's canvas frame path (used when `VideoFrame.copyTo` cannot convert
+    YUV to RGBA) downsizes upright frames to a 720 px long side before
+    transferring them to the worker. A 1080×1920 recording transfers 1.17 MB per
+    frame instead of 8.29 MB and the worker no longer area-resamples a full
+    phone frame for the 640 px detector.
+  - Reuses the detector and pose input tensors across frames, avoiding a
+    ~5 MB + ~0.8 MB allocation per observation, and removes per-pixel array
+    allocations from the area resampler and motion-target history.
+  - Reacquires the detector bounding box every fifth observation instead of
+    every third (the pose-fit loss still forces an immediate reacquire).
+  - The fast decoder tries an uncalibrated pass first and only runs the two
+    colour-confusion passes when that does not reach a solved replay.
+  - The completion line now includes the read/solve split, e.g.
+    `Done: 13 moves (WebGPU) (44.6s; read 39.6s, solve 5.0s).`
 
 After pulling a new build on iPhone, close/reopen the PWA or reload twice so
 the service worker picks up the new hashed JS and the new ORT runtime.
@@ -132,7 +150,7 @@ on the laptop. This needs the matching HTTPS origin and network for signaling.
 - The decoder is a legal cube-state beam search over 24 whole-cube orientations,
   not a free-running move classifier. It uses the exact starting scramble and
   verifies that the reconstructed sequence replays to solved before saving.
-- This fork samples video at up to 30 observations per second with WebGPU and
+- This fork targets 20 observations per second with WebGPU and
   15 observations per second with the CPU WASM fallback, and skips frames
   outside the solve window. On the 48.36 s, 120 fps public demo (`gtD1s`) this
   preserved the same 77 fixed-frame moves after algebraic simplification; the
@@ -159,4 +177,6 @@ on the laptop. This needs the matching HTTPS origin and network for signaling.
   proof that every move matched physical reality.
 - `WEBGPU_SAMPLE_INTERVAL_MS` and `CPU_SAMPLE_INTERVAL_MS` in
   `packages/app/src/camera/browser-model-observe.ts` control the observation
-  rates.
+  rates. Detector reacquisition cadence is `framesSinceDetect >= 4` in
+  `packages/app/src/camera/vision.worker.ts`; the Safari canvas frame cap is
+  `MAX_FRAME_SIDE = 720` in `browser-model-observe.ts`.

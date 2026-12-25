@@ -14,41 +14,79 @@ function validate(image: RgbaImage, edge: number): void {
   }
 }
 
+interface ResampleSpan { start: number; weights: number[]; area: number }
+
+function areaSpans(sourceLength: number, targetLength: number): ResampleSpan[] {
+  return Array.from({ length: targetLength }, (_, target) => {
+    const start = target * sourceLength / targetLength;
+    const end = (target + 1) * sourceLength / targetLength;
+    const first = Math.floor(start), last = Math.ceil(end);
+    const weights = Array.from({ length: last - first }, (_, i) =>
+      Math.max(0, Math.min(end, first + i + 1) - Math.max(start, first + i)));
+    return { start: first, weights, area: end - start };
+  });
+}
+
 function resizeCrop(image: RgbaImage, left: number, top: number, width: number, height: number, targetWidth: number, targetHeight: number, area: boolean): Uint8ClampedArray {
   const output = new Uint8ClampedArray(targetWidth * targetHeight * 4);
-
-  for (let dy = 0; dy < targetHeight; dy++) {
-    for (let dx = 0; dx < targetWidth; dx++) {
-      const out = 4 * (dy * targetWidth + dx);
-      if (area) {
-        const sx0 = dx * width / targetWidth, sx1 = (dx + 1) * width / targetWidth;
-        const sy0 = dy * height / targetHeight, sy1 = (dy + 1) * height / targetHeight;
-        const totalArea = (sx1 - sx0) * (sy1 - sy0);
-        const sums = [0, 0, 0];
-        for (let sy = Math.floor(sy0); sy < Math.ceil(sy1); sy++) {
-          const oy = Math.min(sy1, sy + 1) - Math.max(sy0, sy);
-          for (let sx = Math.floor(sx0); sx < Math.ceil(sx1); sx++) {
-            const weight = oy * (Math.min(sx1, sx + 1) - Math.max(sx0, sx));
-            const offset = 4 * ((top + sy) * image.width + left + sx);
-            for (let c = 0; c < 3; c++) sums[c]! += image.data[offset + c]! * weight;
+  const data = image.data;
+  if (area) {
+    const xs = areaSpans(width, targetWidth), ys = areaSpans(height, targetHeight);
+    for (let dy = 0; dy < targetHeight; dy++) {
+      const ySpan = ys[dy]!;
+      for (let dx = 0; dx < targetWidth; dx++) {
+        const xSpan = xs[dx]!;
+        let r = 0, g = 0, b = 0;
+        for (let sy = 0; sy < ySpan.weights.length; sy++) {
+          const row = 4 * ((top + ySpan.start + sy) * image.width + left + xSpan.start);
+          const wy = ySpan.weights[sy]!;
+          for (let sx = 0; sx < xSpan.weights.length; sx++) {
+            const weight = wy * xSpan.weights[sx]!;
+            const offset = row + 4 * sx;
+            r += data[offset]! * weight;
+            g += data[offset + 1]! * weight;
+            b += data[offset + 2]! * weight;
           }
         }
-        for (let c = 0; c < 3; c++) output[out + c] = sums[c]! / totalArea;
-      } else {
-        const sx = Math.max(0, (dx + .5) * width / targetWidth - .5);
-        const sy = Math.max(0, (dy + .5) * height / targetHeight - .5);
-        const x0 = Math.floor(sx), y0 = Math.floor(sy);
-        const x1 = Math.min(x0 + 1, width - 1), y1 = Math.min(y0 + 1, height - 1);
-        const fx = sx - x0, fy = sy - y0;
-        const a = 4 * ((top + y0) * image.width + left + x0);
-        const b = 4 * ((top + y0) * image.width + left + x1);
-        const c = 4 * ((top + y1) * image.width + left + x0);
-        const d = 4 * ((top + y1) * image.width + left + x1);
-        for (let channel = 0; channel < 3; channel++) {
-          const upper = image.data[a + channel]! * (1 - fx) + image.data[b + channel]! * fx;
-          const lower = image.data[c + channel]! * (1 - fx) + image.data[d + channel]! * fx;
-          output[out + channel] = upper * (1 - fy) + lower * fy;
-        }
+        const out = 4 * (dy * targetWidth + dx);
+        const totalArea = ySpan.area * xSpan.area;
+        output[out] = r / totalArea;
+        output[out + 1] = g / totalArea;
+        output[out + 2] = b / totalArea;
+        output[out + 3] = 255;
+      }
+    }
+    return output;
+  }
+
+  const xa = new Int32Array(targetWidth), xb = new Int32Array(targetWidth), xf = new Float64Array(targetWidth);
+  const ya = new Int32Array(targetHeight), yb = new Int32Array(targetHeight), yf = new Float64Array(targetHeight);
+  for (let dx = 0; dx < targetWidth; dx++) {
+    const sx = Math.max(0, (dx + .5) * width / targetWidth - .5);
+    const x0 = Math.floor(sx);
+    xa[dx] = x0;
+    xb[dx] = Math.min(x0 + 1, width - 1);
+    xf[dx] = sx - x0;
+  }
+  for (let dy = 0; dy < targetHeight; dy++) {
+    const sy = Math.max(0, (dy + .5) * height / targetHeight - .5);
+    const y0 = Math.floor(sy);
+    ya[dy] = top + y0;
+    yb[dy] = top + Math.min(y0 + 1, height - 1);
+    yf[dy] = sy - y0;
+  }
+  for (let dy = 0; dy < targetHeight; dy++) {
+    const rowA = ya[dy]! * image.width + left, rowC = yb[dy]! * image.width + left;
+    const fy = yf[dy]!, invFy = 1 - fy;
+    for (let dx = 0; dx < targetWidth; dx++) {
+      const fx = xf[dx]!, invFx = 1 - fx;
+      const a = 4 * (rowA + xa[dx]!), b = 4 * (rowA + xb[dx]!);
+      const c = 4 * (rowC + xa[dx]!), d = 4 * (rowC + xb[dx]!);
+      const out = 4 * (dy * targetWidth + dx);
+      for (let channel = 0; channel < 3; channel++) {
+        const upper = data[a + channel]! * invFx + data[b + channel]! * fx;
+        const lower = data[c + channel]! * invFx + data[d + channel]! * fx;
+        output[out + channel] = upper * invFy + lower * fy;
       }
       output[out + 3] = 255;
     }

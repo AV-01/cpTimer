@@ -37,12 +37,18 @@ type WorkerResponse =
   | { type: 'released'; id: number }
   | { type: 'error'; id: number; message: string };
 
+interface CachedInput {
+  channels: Float32Array;
+  tensor: InstanceType<BrowserOrt['Tensor']>;
+}
+
 interface LoadedModels {
   ort: BrowserOrt;
   box: Session;
   pose: Session;
   backend: Backend;
   webgpuError?: string;
+  inputs: Map<number, CachedInput>;
   release: () => Promise<void>;
 }
 
@@ -128,9 +134,14 @@ async function loadProvider(
     // window starts, so Safari's first-frame work cannot time out later.
     await warmup(ort, box, 640);
     await warmup(ort, pose, 256);
+    const inputs = new Map<number, CachedInput>();
     return {
-      ort, box, pose, backend: provider,
-      release: async () => { try { await pose.release(); } finally { await box.release(); } },
+      ort, box, pose, backend: provider, inputs,
+      release: async () => {
+        for (const input of inputs.values()) input.tensor.dispose();
+        inputs.clear();
+        try { await pose.release(); } finally { await box.release(); }
+      },
     };
   } catch (error) {
     try { await pose.release(); } finally { await box.release(); }
@@ -169,20 +180,28 @@ async function runModel<T>(
   decode: (data: Float32Array, dims: readonly number[]) => T,
 ): Promise<T> {
   const size = edge * edge;
-  const channels = new Float32Array(3 * size);
-  for (let i = 0; i < size; i++) for (let k = 0; k < 3; k++) channels[k * size + i] = pixels[4 * i + k]! / 255;
-  const tensor = new models.ort.Tensor('float32', channels, [1, 3, edge, edge]);
+  let input = models.inputs.get(edge);
+  if (!input) {
+    const channels = new Float32Array(3 * size);
+    input = { channels, tensor: new models.ort.Tensor('float32', channels, [1, 3, edge, edge]) };
+    models.inputs.set(edge, input);
+  }
+  const channels = input.channels;
+  // RGBA interleaved -> RGB planar, normalized; reuse the tensor/buffer so each
+  // frame does not allocate 5 MB for the detector plus 0.8 MB for pose.
+  let r = 0, g = size, b = 2 * size;
+  for (let src = 0; src < size * 4; src += 4) {
+    channels[r++] = pixels[src]! / 255;
+    channels[g++] = pixels[src + 1]! / 255;
+    channels[b++] = pixels[src + 2]! / 255;
+  }
+  const outputs = await model.run({ [model.inputNames[0]!]: input.tensor });
   try {
-    const outputs = await model.run({ [model.inputNames[0]!]: tensor });
-    try {
-      const output = outputs[model.outputNames[0]!];
-      if (!(output?.data instanceof Float32Array)) throw new Error('Unexpected ONNX output type.');
-      return decode(output.data, output.dims);
-    } finally {
-      for (const output of Object.values(outputs)) output.dispose();
-    }
+    const output = outputs[model.outputNames[0]!];
+    if (!(output?.data instanceof Float32Array)) throw new Error('Unexpected ONNX output type.');
+    return decode(output.data, output.dims);
   } finally {
-    tensor.dispose();
+    for (const output of Object.values(outputs)) output.dispose();
   }
 }
 
@@ -217,11 +236,11 @@ async function processVideoFrame(
 ): Promise<FrameObservation> {
   const { width, height } = image;
   // The detector costs about as much as the pose model. Once a cube is
-  // acquired, reuse its box for two frames and reacquire every third frame (or
-  // immediately when the pose fit loses the cube). This cuts detector work by
-  // two-thirds and overall model work by about a third, reducing WebGPU bind
-  // groups created per second on Safari.
-  const detect = !video.lastBox || video.framesSinceDetect >= 2;
+  // acquired, reuse its padded box for four frames and reacquire every fifth
+  // frame (or immediately when the pose fit loses the cube). The 26% crop
+  // margin absorbs normal hand/cube drift, while this cuts detector inference
+  // by four-fifths and reduces WebGPU bind groups created per second on Safari.
+  const detect = !video.lastBox || video.framesSinceDetect >= 4;
   let chosen: Box | null = video.lastBox;
   if (detect) {
     const d = letterboxRgba(image, 640);
