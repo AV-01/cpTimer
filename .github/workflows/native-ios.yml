@@ -83,6 +83,11 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $tools/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$tools/xcodegen.zip" -d "$tools"
           "$tools/xcodegen/bin/xcodegen" generate
+      - name: Check the native sparse tracker without booting iOS
+        run: |
+          set -o pipefail
+          swift test --package-path native/ios --configuration release --jobs 2 \
+            --filter SparseOpticalFlowTests | tee "$RUNNER_TEMP/iphone-flow.log"
       - name: Compile arm64 iPhone app
         working-directory: native/ios
         run: |
@@ -90,6 +95,14 @@ jobs:
           xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/CubeVisionDevice" \
             CODE_SIGNING_ALLOWED=NO CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" build | tee "$RUNNER_TEMP/iphone-build.log"
+      - name: Compile simulator tests before booting the VM
+        working-directory: native/ios
+        run: |
+          set -o pipefail
+          xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES \
+            CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" build-for-testing | tee "$RUNNER_TEMP/iphone-simulator-build.log"
       - name: Boot the simulator after device compilation
         id: simulator
         run: |
@@ -105,7 +118,10 @@ jobs:
           device="${{ steps.simulator.outputs.device }}"
           xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
             -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
-            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" test | tee "$RUNNER_TEMP/iphone-simulator.log"
+            -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 120 \
+            CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" \
+            test-without-building | tee "$RUNNER_TEMP/iphone-simulator.log"
       - name: Package the verified device app
         run: |
           set -euo pipefail

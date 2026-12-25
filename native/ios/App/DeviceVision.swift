@@ -71,7 +71,7 @@ private final class VisionWorker: @unchecked Sendable {
                 let tracked = flow.track(rgba: rgba)
                 flowMs = (ProcessInfo.processInfo.systemUptime - start) * 1000
                 fraction = tracked.trackedFraction; error = tracked.meanError
-                if tracked.accepted && tracked.features.filter({ $0.color != nil }).count >= 6 {
+                if tracked.accepted && tracked.features.reduce(0, { $0 + ($1.color == nil ? 0 : 1) }) >= 6 {
                     return Result(rgba: rgba, tensor: nil, features: tracked.features, cropMs: cropMs,
                                   flowMs: flowMs, mlMs: nil, fraction: fraction, error: error,
                                   canReacquire: tMs - lastNeural >= 98)

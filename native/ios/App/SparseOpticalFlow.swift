@@ -39,8 +39,8 @@ final class SparseOpticalFlow {
         var feature: FlowFeature
         var anchorX: Float
         var anchorY: Float
-        let seedColor: [Float]
-        var previousColor: [Float]
+        let seedColor: SIMD3<Float>
+        var previousColor: SIMD3<Float>
     }
 
     private let edge: Int
@@ -48,6 +48,8 @@ final class SparseOpticalFlow {
     private var points: [Point] = []
     private var seedCount = 0
     private let maxFeatures = 150
+    private let minimumGradientVariance: Float = 4
+    private var sampleScratch = [(Float, Float, Float)](repeating: (0, 0, 0), count: 49)
 
     init(edge: Int = 192) {
         self.edge = edge
@@ -138,7 +140,9 @@ final class SparseOpticalFlow {
 
     // Choose a well-conditioned corner near the sticker center; retain its offset.
     private func findAnchor(_ image: Image, _ x: Float, _ y: Float) -> (Float, Float)? {
-        var best: Float = 64
+        // The smallest eigenvalue lies between det/trace and twice that value.
+        // Match the LK conditioning floor instead of discarding smooth corners.
+        var best = 2 * minimumGradientVariance
         var result: (Float, Float)?
         for dy in stride(from: -12, through: 12, by: 3) {
             for dx in stride(from: -12, through: 12, by: 3) {
@@ -172,27 +176,28 @@ final class SparseOpticalFlow {
             let a = from[level], b = to[level]
             guard a.contains(px, py, margin: 4) else { return nil }
             var xx: Float = 0, xy: Float = 0, yy: Float = 0
-            var samples: [(Float, Float, Float)] = []
-            samples.reserveCapacity(49)
+            var sampleIndex = 0
             for j in -3...3 {
                 for i in -3...3 {
                     let sx = px + Float(i), sy = py + Float(j)
                     let value = a.sample(sx, sy)
                     let gx = (a.sample(sx + 1, sy) - a.sample(sx - 1, sy)) * 0.5
                     let gy = (a.sample(sx, sy + 1) - a.sample(sx, sy - 1)) * 0.5
-                    samples.append((value, gx, gy))
+                    sampleScratch[sampleIndex] = (value, gx, gy)
+                    sampleIndex += 1
                     xx += gx * gx; xy += gx * gy; yy += gy * gy
                 }
             }
             let determinant = xx * yy - xy * xy
-            guard determinant > 1, (xx + yy) > 0, determinant / (xx + yy) >= 49 * 4 else { return nil }
+            guard determinant > 1, (xx + yy) > 0,
+                  determinant / (xx + yy) >= 49 * minimumGradientVariance else { return nil }
             for _ in 0..<10 {
                 guard b.contains(px + u, py + v, margin: 4) else { return nil }
                 var bx: Float = 0, by: Float = 0, error: Float = 0
                 var index = 0
                 for j in -3...3 {
                     for i in -3...3 {
-                        let s = samples[index]; index += 1
+                        let s = sampleScratch[index]; index += 1
                         let difference = s.0 - b.sample(px + u + Float(i), py + v + Float(j))
                         bx += s.1 * difference; by += s.2 * difference
                         error += abs(difference)
@@ -210,12 +215,12 @@ final class SparseOpticalFlow {
         return (x + u, y + v, finalError)
     }
 
-    private func colorPatch(_ rgba: Data, _ x: Float, _ y: Float) -> [Float]? {
+    private func colorPatch(_ rgba: Data, _ x: Float, _ y: Float) -> SIMD3<Float>? {
         guard x.isFinite, y.isFinite, x >= 2, y >= 2,
               x < Float(edge - 2), y < Float(edge - 2) else { return nil }
         let cx = Int(x.rounded()), cy = Int(y.rounded())
         guard cx >= 2, cy >= 2, cx + 2 < edge, cy + 2 < edge else { return nil }
-        var sum: [Float] = [0, 0, 0]
+        var sum = SIMD3<Float>.zero
         rgba.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
             for j in -2...2 {
                 for i in -2...2 {
@@ -224,10 +229,10 @@ final class SparseOpticalFlow {
                 }
             }
         }
-        return sum.map { $0 / 25 }
+        return sum / 25
     }
 
-    private func colorDistance(_ a: [Float], _ b: [Float]) -> Float {
+    private func colorDistance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float {
         let r = a[0] - b[0], g = a[1] - b[1], blue = a[2] - b[2]
         return sqrt((r * r + g * g + blue * blue) / 3)
     }
