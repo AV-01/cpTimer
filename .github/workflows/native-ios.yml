@@ -7,7 +7,7 @@ on:
         description: Hosted Mac pool
         type: choice
         options: [macos-latest, macos-26-intel, macos-15-intel]
-        default: macos-latest
+        default: macos-26-intel
   push:
     branches: [native/cube-vision]
 
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-ios-${{ github.ref }}-${{ inputs.runner || 'macos-latest' }}
+  group: native-ios-${{ github.ref }}-${{ inputs.runner || 'macos-26-intel' }}
   cancel-in-progress: true
 
 jobs:
@@ -44,7 +44,7 @@ jobs:
           retention-days: 7
   build:
     needs: models
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
