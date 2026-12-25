@@ -75,7 +75,9 @@ jobs:
           app="$RUNNER_TEMP/CubeVisionSimulator/Build/Products/Release-iphonesimulator/CubeVision.app"
           xcrun simctl install "$device" "$app"
           xcrun simctl privacy "$device" grant camera com.cptimer.cubevision || true
-          xcrun simctl launch "$device" com.cptimer.cubevision
+          xcrun simctl launch --terminate-running-process "$device" com.cptimer.cubevision
+          # simctl returns before SpringBoard finishes presenting the app.
+          sleep 4
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/CubeVision-screen.png"
       - uses: actions/upload-artifact@v4
         with:
