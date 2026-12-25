@@ -45,7 +45,7 @@ jobs:
   build:
     needs: models
     runs-on: ${{ inputs.runner || 'macos-latest' }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -67,11 +67,24 @@ jobs:
           done
           cp native/ios/Generated/CoreML/parity.json native/ios/Generated/Models/parity.json
           cp LICENSE THIRD_PARTY_NOTICES.md native/ios/Generated/Notices/
-      - name: Generate Xcode project
+      - name: Boot the simulator while compiling
+        id: simulator
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')
+          test -n "$device"
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$device"
+      - name: Generate Xcode project with pinned binary
         working-directory: native/ios
         run: |
-          command -v xcodegen || brew install xcodegen
-          xcodegen generate
+          set -euo pipefail
+          tools="$RUNNER_TEMP/CubeVisionTools"
+          mkdir -p "$tools"
+          curl -fsSL --proto '=https' https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$tools/xcodegen.zip"
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $tools/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$tools/xcodegen.zip" -d "$tools"
+          "$tools/xcodegen/bin/xcodegen" generate
       - name: Compile arm64 iPhone app
         working-directory: native/ios
         run: |
@@ -83,8 +96,7 @@ jobs:
         working-directory: native/ios
         run: |
           set -euo pipefail
-          device=$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')
-          test -n "$device"
+          device="${{ steps.simulator.outputs.device }}"
           xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
             -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
             -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" test | tee "$RUNNER_TEMP/iphone-simulator.log"
@@ -103,7 +115,7 @@ jobs:
       - name: Capture the simulator app screen
         run: |
           set -euo pipefail
-          device=$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')
+          device="${{ steps.simulator.outputs.device }}"
           xcrun simctl bootstatus "$device" -b
           app="$RUNNER_TEMP/CubeVisionSimulator/Build/Products/Release-iphonesimulator/CubeVision.app"
           xcrun simctl install "$device" "$app"
