@@ -6,7 +6,7 @@ on:
       runner:
         description: Hosted Mac pool
         type: choice
-        options: [macos-latest, macos-15-intel]
+        options: [macos-latest, macos-26-intel, macos-15-intel]
         default: macos-latest
   push:
     branches: [native/cube-vision]
