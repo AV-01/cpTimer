@@ -33,6 +33,7 @@ private struct SavedCapture: Codable {
     var computeMode: String?
     var stopMs: Double?
     var videoStartMs: Double?
+    var timerInput: String?
     var top: String
     var front: String
     var capture: SolveCamera.Diagnostics?
@@ -44,9 +45,9 @@ private struct SavedCapture: Codable {
 
 @MainActor
 private final class SolveController: ObservableObject {
-    enum Stage { case loading, ready, switchingCamera, starting, recording, finishing, failed }
+    enum Stage { case loading, ready, switchingCamera, arming, starting, recording, finishing, failed }
 
-    @Published var stage = Stage.loading
+    @Published var stage = Stage.loading { didSet { refreshHandInput() } }
     @Published var scramble = ""
     @Published private(set) var scrambleFacelets = ""
     @Published var notice: String?
@@ -54,7 +55,7 @@ private final class SolveController: ObservableObject {
     @Published var saved: SavedSolve?
     @Published var capture: SavedCapture?
     @Published private(set) var lens: SolveCamera.Lens = .front
-    @Published var showingResult = false
+    @Published var showingResult = false { didSet { refreshHandInput() } }
     private var reconstructionCancelled = false
     @Published private(set) var progress = ReconstructionProgress.savingVideo
     @Published private(set) var processingStarted = 0.0
@@ -62,9 +63,9 @@ private final class SolveController: ObservableObject {
     @Published private(set) var backend = "Preparing engine…"
     private var solveTicker: Task<Void, Never>?
 
-    func startClock() {
+    func startClock(elapsedMs: Double = 0) {
         solveTicker?.cancel()
-        let start = ProcessInfo.processInfo.systemUptime
+        let start = ProcessInfo.processInfo.systemUptime - elapsedMs / 1_000
         solveTicker = Task { @MainActor in
             while !Task.isCancelled {
                 solveClockMs = (ProcessInfo.processInfo.systemUptime - start) * 1_000
@@ -73,11 +74,101 @@ private final class SolveController: ObservableObject {
         }
     }
 
-    @Published var top = "U"
-    @Published var front = "F"
+    @Published var top = "U" { didSet { timerInput.reset(); refreshHandInput() } }
+    @Published var front = "F" { didSet { timerInput.reset(); refreshHandInput() } }
     let camera = SolveCamera()
+    lazy var timerInput = TimerInputCoordinator(camera: camera)
     private let pipeline = CubePipeline()
     private var interrupted = false
+    private var handSurfaceAvailable = true
+    private var preparedVideo: URL?
+    private var handEventTask: Task<Void, Never>?
+
+    init() {
+        timerInput.onEvent = { [weak self] event, generation in
+            self?.enqueueHandEvent(event, generation: generation)
+        }
+    }
+
+    func setHandSurfaceAvailable(_ available: Bool) {
+        handSurfaceAvailable = available
+        refreshHandInput()
+    }
+
+    private func refreshHandInput() {
+        timerInput.setAvailable(handSurfaceAvailable && !showingResult && orientationValid && !scramble.isEmpty
+            && (stage == .ready || stage == .arming || stage == .recording))
+    }
+
+    private func enqueueHandEvent(_ event: TableHandsEvent, generation: Int) {
+        let previous = handEventTask
+        handEventTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, self.timerInput.generation == generation else { return }
+            await self.handleHandEvent(event, generation: generation)
+        }
+    }
+
+    private func handleHandEvent(_ event: TableHandsEvent, generation: Int) async {
+        switch event {
+        case .armed:
+            guard stage == .ready, orientationValid, !scramble.isEmpty else { return }
+            stage = .arming
+            notice = nil
+            fullError = nil
+            let file = folder.appendingPathComponent(UUID().uuidString + ".mov")
+            preparedVideo = file
+            do {
+                // Start the original movie before waiting for the lift confirmation.
+                try await camera.begin(url: file, armed: true) { [pipeline] in pipeline.offer($0, at: $1) }
+                try await pipeline.begin(repairInitialFrames: true)
+                if timerInput.generation != generation { await discardArmedRecording() }
+            } catch {
+                await discardArmedRecording()
+                show(error)
+                timerInput.reset()
+            }
+        case .disarmed:
+            if stage == .arming { await discardArmedRecording() }
+        case let .start(timestamp):
+            guard stage == .arming, let file = preparedVideo else { return }
+            do {
+                let elapsed = try await camera.activate(at: timestamp)
+                preparedVideo = nil
+                beginCaptureRecord(file: file, input: "table-hands")
+                startClock(elapsedMs: elapsed)
+                stage = .recording
+                if timerInput.generation != generation || !handSurfaceAvailable {
+                    await stop(interruption: true)
+                }
+            } catch {
+                await discardArmedRecording()
+                show(error)
+                timerInput.reset()
+            }
+        case let .stop(timestamp):
+            await stop(at: timestamp)
+        }
+    }
+
+    private func discardArmedRecording() async {
+        guard preparedVideo != nil else { return }
+        do { try await camera.discardPreparedRecording() }
+        catch { notice = "Could not remove the unused armed recording: \(error.localizedDescription)" }
+        preparedVideo = nil
+        pipeline.cancel()
+        if stage == .arming { stage = .ready }
+    }
+
+    private func beginCaptureRecord(file: URL, input: String) {
+        interrupted = false
+        reconstructionCancelled = false
+        showingResult = false
+        capture = SavedCapture(scramble: scramble, videoName: file.lastPathComponent, createdAt: Date(),
+            appVersion: "\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))",
+            sourceCommit: Bundle.main.sourceCommit, profile: "Lower half / ANE mixed-fp16 / C++17 native core", computeMode: backend,
+            timerInput: input, top: top, front: front)
+    }
 
     private var folder: URL {
         URL.documentsDirectory.appendingPathComponent("CubeVision", isDirectory: true)
@@ -128,6 +219,7 @@ private final class SolveController: ObservableObject {
 
     func nextScramble() async {
         guard stage == .ready else { return }
+        timerInput.reset()
         do {
             scramble = try await pipeline.newScramble()
             scrambleFacelets = try await pipeline.scramblePreview(scramble)
@@ -155,7 +247,7 @@ private final class SolveController: ObservableObject {
     }
 
     func start() async {
-        guard stage == .ready, orientationValid, !scramble.isEmpty else { return }
+        guard stage == .ready, !timerInput.enabled, orientationValid, !scramble.isEmpty else { return }
         notice = nil
         fullError = nil
         stage = .starting
@@ -166,16 +258,14 @@ private final class SolveController: ObservableObject {
             let file = folder.appendingPathComponent(UUID().uuidString + ".mov")
             try await pipeline.begin()
             try await camera.begin(url: file) { [pipeline] in pipeline.offer($0, at: $1) }
-            capture = SavedCapture(scramble: scramble, videoName: file.lastPathComponent, createdAt: Date(),
-                appVersion: "\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))",
-                sourceCommit: Bundle.main.sourceCommit, profile: "Lower half / ANE mixed-fp16 / C++17 native core", computeMode: backend,
-                top: top, front: front)
+            beginCaptureRecord(file: file, input: "screen")
             startClock()
             stage = .recording
+            if !handSurfaceAvailable { await stop(interruption: true) }
         } catch { show(error) }
     }
 
-    func stop(interruption: Bool = false) async {
+    func stop(interruption: Bool = false, at timestamp: Double? = nil) async {
         if interruption { interrupted = true }
         guard stage == .recording else { return }
         progress = .savingVideo
@@ -183,7 +273,7 @@ private final class SolveController: ObservableObject {
         solveTicker?.cancel()
         stage = .finishing
         do {
-            let clip = try await camera.stop()
+            let clip = try await camera.stop(at: timestamp)
             showingResult = !interruption
             solveClockMs = clip.stopMs
             capture?.stopMs = clip.stopMs
@@ -334,6 +424,10 @@ private struct SolveScreen: View {
     @State private var reviewing = false
     @State private var reviewURL: URL?
 
+    private var handSurfaceAvailable: Bool {
+        scenePhase == .active && !details && !reconstruction && !reviewing
+    }
+
     private let colors = [("U", "White"), ("D", "Yellow"), ("F", "Green"), ("B", "Blue"), ("R", "Red"), ("L", "Orange")]
 
     var body: some View {
@@ -348,16 +442,30 @@ private struct SolveScreen: View {
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .task { await model.load() }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
+            model.setHandSurfaceAvailable(handSurfaceAvailable)
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            model.setHandSurfaceAvailable(false)
+        }
         .onChange(of: scenePhase) { _, phase in
             UIApplication.shared.isIdleTimerDisabled = phase == .active
             if phase != .active { holdStarted = nil; armed = false }
-            if phase == .background { Task { await model.stop(interruption: true) } }
+            model.setHandSurfaceAvailable(handSurfaceAvailable)
+            if phase != .active { Task { await model.stop(interruption: true) } }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.wasInterruptedNotification, object: model.camera.session)) { _ in
+            model.setHandSurfaceAvailable(false)
             Task { await model.stop(interruption: true) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.interruptionEndedNotification, object: model.camera.session)) { _ in
+            model.setHandSurfaceAvailable(handSurfaceAvailable)
+        }
+        .onChange(of: details) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
+        .onChange(of: reconstruction) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
+        .onChange(of: reviewing) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
         .sheet(isPresented: $details) { detailsScreen }
         .sheet(isPresented: $reconstruction) {
             if let solve = model.saved { ReconstructionView(report: solve.report) }
@@ -372,19 +480,20 @@ private struct SolveScreen: View {
             ZStack {
                 CameraPreview(session: model.camera.session)
                     .ignoresSafeArea()
-                CameraGuide(session: model.camera.session)
+                TimerCameraGuide(session: model.camera.session, input: model.timerInput)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                 Color.clear.contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { _ in
-                            guard model.stage == .ready else { return }
+                            guard model.stage == .ready, !model.timerInput.enabled else { return }
                             if holdStarted == nil {
                                 let start = Date()
                                 holdStarted = start
                                 Task {
                                     try? await Task.sleep(nanoseconds: 500_000_000)
-                                    if holdStarted == start && model.stage == .ready && model.orientationValid { armed = true }
+                                    if holdStarted == start && model.stage == .ready && model.orientationValid
+                                        && !model.timerInput.enabled { armed = true }
                                 }
                             }
                         }
@@ -400,10 +509,12 @@ private struct SolveScreen: View {
                 VStack {
                     HStack {
                         Button { details = true } label: { Image(systemName: "info.circle").font(.title2) }
+                            .accessibilityIdentifier("timer.details")
+                            .disabled(model.stage == .arming || model.stage == .starting || model.stage == .recording)
                         Spacer()
                         VStack(spacing: 2) {
                             Text("CubeVision \(Bundle.main.releaseVersionNumber ?? "?")").font(.caption.bold())
-                            Text("b\(Bundle.main.buildVersionNumber ?? "?") · \(Bundle.main.sourceCommit ?? "local") · NativeANE")
+                            Text("b\(Bundle.main.buildVersionNumber ?? "?") · \(Bundle.main.sourceCommit ?? "local") · TableHands")
                                 .font(.system(size: 9, design: .monospaced))
                         }
                         Spacer()
@@ -415,22 +526,23 @@ private struct SolveScreen: View {
                             .frame(width: 210, height: min(145, geometry.size.height * 0.19))
                             .padding(8).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
                     }
-                    if model.stage == .ready {
+                    if model.stage == .ready || model.stage == .arming {
                         Text(model.scramble)
                             .font(.headline.monospaced()).multilineTextAlignment(.center)
                             .padding().background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
                             .padding(.horizontal)
                         Text("\(colors.first { $0.0 == model.top }?.1 ?? model.top) on top · \(colors.first { $0.0 == model.front }?.1 ?? model.front) facing the camera")
                             .font(.caption).padding(4).background(.black.opacity(0.7))
-                        Text(armed ? "Release to start" : "Hold to start")
-                            .font(.headline).foregroundStyle(armed ? .green : .white)
-                            .padding(8).background(.black.opacity(0.65), in: Capsule())
+                        TimerInputStatus(input: model.timerInput, manualArmed: armed)
+                        if model.stage == .arming {
+                            Button("Cancel arming") { model.timerInput.reset() }.buttonStyle(.bordered)
+                        }
                     } else if model.stage == .recording {
                         Spacer()
                         Text(String(format: "%.2f", model.solveClockMs / 1000))
                             .font(.system(size: 72, weight: .bold, design: .rounded).monospacedDigit())
                             .shadow(radius: 4)
-                        Text("Tap to stop").font(.caption)
+                        TimerInputStatus(input: model.timerInput, manualArmed: false, running: true)
                     } else if model.stage == .failed {
                         Button("Retry setup") { Task { await model.load() } }.buttonStyle(.borderedProminent)
                     } else {
@@ -497,10 +609,10 @@ private struct SolveScreen: View {
                     Text("Keep the cube in the lower camera region. Start with the scrambled cube and hold the solved finish visible briefly.")
                     Picker("Top face", selection: $model.top) {
                         ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
-                    }
+                    }.disabled(model.stage != .ready)
                     Picker("Face toward camera", selection: $model.front) {
                         ForEach(colors, id: \.0) { Text($0.1).tag($0.0) }
-                    }
+                    }.disabled(model.stage != .ready)
                     if !model.orientationValid { Text("Choose adjacent faces.").foregroundStyle(.red) }
                     Button("New scramble") { Task { await model.nextScramble() } }.disabled(model.stage != .ready)
                     DisclosureGroup("Engine details") { Text(model.backend).font(.caption.monospaced()).textSelection(.enabled) }
@@ -508,6 +620,7 @@ private struct SolveScreen: View {
                         DisclosureGroup("Full error report") { Text(error).font(.caption.monospaced()).textSelection(.enabled) }
                     }
                 }
+                TimerInputSettings(input: model.timerInput, disabled: model.stage != .ready && model.stage != .failed)
                 if let capture = model.capture {
                     Section("Latest capture") {
                         Text(capture.scramble).font(.caption.monospaced())
@@ -538,6 +651,61 @@ private struct SolveScreen: View {
             .navigationTitle("Details")
             .toolbar { Button("Done") { details = false } }
         }
+    }
+}
+
+private struct TimerInputStatus: View {
+    @ObservedObject var input: TimerInputCoordinator
+    let manualArmed: Bool
+    var running = false
+
+    var body: some View {
+        Text(input.enabled ? input.status : (running ? "Tap to stop" : (manualArmed ? "Release to start" : "Hold to start")))
+            .font(.headline)
+            .foregroundStyle((input.enabled ? input.phase == .armed : manualArmed) ? .green : .white)
+            .multilineTextAlignment(.center)
+            .padding(8).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityIdentifier("timer.inputStatus")
+    }
+}
+
+private struct TimerInputSettings: View {
+    @ObservedObject var input: TimerInputCoordinator
+    let disabled: Bool
+
+    var body: some View {
+        Section("Hands-free timer · experimental") {
+            Toggle("Table hands", isOn: Binding(get: { input.enabled }, set: { input.setEnabled($0) }))
+                .accessibilityIdentifier("timer.tableHandsToggle")
+            Text("Both open hands still for 0.5 seconds readies the timer. Lift both to start; return both open hands to stop. Tap the screen for a manual stop.")
+                .font(.caption)
+            Text("Keep both zones and the cube visible. This estimates a visual gesture, not physical table contact; camera frame rate limits timing accuracy.")
+                .font(.caption).foregroundStyle(.secondary)
+            if input.enabled {
+                VStack(alignment: .leading) {
+                    Text("Zone height")
+                    Slider(value: Binding(get: { input.zoneCenter },
+                                          set: { input.setLayout(center: $0, width: input.zoneWidth) }),
+                           in: 0.58...0.86)
+                        .accessibilityIdentifier("timer.zoneHeight")
+                    Text("Zone width")
+                    Slider(value: Binding(get: { input.zoneWidth },
+                                          set: { input.setLayout(center: input.zoneCenter, width: $0) }),
+                           in: 0.18...0.36)
+                        .accessibilityIdentifier("timer.zoneWidth")
+                }
+            }
+        }.disabled(disabled)
+    }
+}
+
+private struct TimerCameraGuide: View {
+    let session: AVCaptureSession
+    @ObservedObject var input: TimerInputCoordinator
+
+    var body: some View {
+        CameraGuide(session: session, handConfiguration: input.enabled ? input.configuration : nil,
+                    leftReady: input.leftReady, rightReady: input.rightReady)
     }
 }
 
@@ -634,9 +802,15 @@ private struct ReconstructionStatus: View {
 
 private struct CameraGuide: UIViewRepresentable {
     let session: AVCaptureSession
+    var handConfiguration: TableHandsConfiguration?
+    var leftReady = false
+    var rightReady = false
 
     final class Surface: UIView {
         var session: AVCaptureSession?
+        var handConfiguration: TableHandsConfiguration?
+        var leftReady = false
+        var rightReady = false
         override func draw(_ rect: CGRect) {
             guard let device = (session?.inputs.first as? AVCaptureDeviceInput)?.device,
                   let context = UIGraphicsGetCurrentContext() else { return }
@@ -655,6 +829,19 @@ private struct CameraGuide: UIViewRepresentable {
             context.setStrokeColor(UIColor.yellow.cgColor)
             context.setLineWidth(3)
             context.stroke(region.insetBy(dx: 1.5, dy: 1.5))
+            if let config = handConfiguration {
+                for (zone, ready, label) in [(config.leftZone, leftReady, "L hand"), (config.rightZone, rightReady, "R hand")] {
+                    let box = CGRect(x: x + CGFloat(zone.x) * width, y: y + CGFloat(zone.y) * height,
+                                     width: CGFloat(zone.width) * width, height: CGFloat(zone.height) * height)
+                    let color: UIColor = ready ? .systemGreen : .systemCyan
+                    context.setFillColor(color.withAlphaComponent(0.16).cgColor)
+                    context.fill(box)
+                    context.setStrokeColor(color.cgColor)
+                    context.stroke(box.insetBy(dx: 2, dy: 2))
+                    (label as NSString).draw(at: CGPoint(x: box.minX + 8, y: box.minY + 8),
+                        withAttributes: [.foregroundColor: color, .font: UIFont.boldSystemFont(ofSize: 15)])
+                }
+            }
         }
     }
     func makeUIView(context: Context) -> Surface {
@@ -663,10 +850,16 @@ private struct CameraGuide: UIViewRepresentable {
         view.isOpaque = false
         view.contentMode = .redraw
         view.session = session
+        view.handConfiguration = handConfiguration
+        view.leftReady = leftReady
+        view.rightReady = rightReady
         return view
     }
     func updateUIView(_ view: Surface, context: Context) {
         view.session = session
+        view.handConfiguration = handConfiguration
+        view.leftReady = leftReady
+        view.rightReady = rightReady
         view.setNeedsDisplay()
     }
 }

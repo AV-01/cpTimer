@@ -38,6 +38,13 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     private var configured = false
     private var take: Take?
     private var lastDiagnostics = Diagnostics()
+    private let observerLock = NSLock()
+    private var frameObserver: (@Sendable (CVPixelBuffer, Double) -> Void)?
+
+    /// Observes preview frames too; the disabled feature installs no observer.
+    func setFrameObserver(_ observer: (@Sendable (CVPixelBuffer, Double) -> Void)?) {
+        observerLock.withLock { frameObserver = observer }
+    }
 
     func diagnosticReport() async -> Diagnostics {
         await withCheckedContinuation { continuation in
@@ -47,7 +54,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
 
     private final class Take {
         let url: URL
-        let start: CMTime
+        var timing: SolveTiming
         let offer: (CVPixelBuffer, Double) -> Void
         var writer: AVAssetWriter?
         var input: AVAssetWriterInput?
@@ -57,9 +64,9 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         var count = 0
         var diagnostics = Diagnostics()
 
-        init(url: URL, start: CMTime, offer: @escaping (CVPixelBuffer, Double) -> Void) {
+        init(url: URL, start: CMTime, armed: Bool, offer: @escaping (CVPixelBuffer, Double) -> Void) {
             self.url = url
-            self.start = start
+            timing = SolveTiming(recordingStart: start.seconds, armed: armed)
             self.offer = offer
         }
     }
@@ -174,24 +181,62 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         Self.orientPortrait(connection)
     }
 
-    func begin(url: URL, offer: @escaping (CVPixelBuffer, Double) -> Void) async throws {
+    func begin(url: URL, armed: Bool = false, offer: @escaping (CVPixelBuffer, Double) -> Void) async throws {
         try await work {
             guard self.session.isRunning, !self.session.isInterrupted, self.take == nil else {
                 throw Self.error("The camera is not ready to start a new recording.")
             }
-            self.take = Take(url: url, start: self.now(), offer: offer)
+            self.take = Take(url: url, start: self.now(), armed: armed, offer: offer)
         }
     }
 
-    func stop() async throws -> Recording {
+    /// The provisional movie already contains the lift while Vision confirms it.
+    /// No cube observations are offered before this logical origin is installed.
+    func activate(at timestamp: Double) async throws -> Double {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    guard let take = self.take, !take.stopping else {
+                        throw Self.error("No armed recording.")
+                    }
+                    let now = self.now().seconds
+                    let offset = (timestamp - take.timing.recordingStart) * 1_000
+                    try take.timing.activate(at: timestamp, now: now)
+                    take.diagnostics.firstFrameMs = take.diagnostics.firstFrameMs.map { $0 - offset }
+                    take.diagnostics.lastFrameMs = take.diagnostics.lastFrameMs.map { $0 - offset }
+                    continuation.resume(returning: take.timing.milliseconds(at: now))
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    func discardPreparedRecording() async throws {
+        try await work {
+            guard let take = self.take, take.timing.solveStart == nil else { return }
+            self.take = nil
+            take.writer?.cancelWriting()
+            if FileManager.default.fileExists(atPath: take.url.path) {
+                try FileManager.default.removeItem(at: take.url)
+            }
+        }
+    }
+
+    func stop(at timestamp: Double? = nil) async throws -> Recording {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 guard let take = self.take, !take.stopping else {
                     continuation.resume(throwing: Self.error("No active recording."))
                     return
                 }
+                let stopMs: Double
+                do {
+                    let now = self.now().seconds
+                    stopMs = try take.timing.stopMilliseconds(at: timestamp ?? now, now: now)
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
                 take.stopping = true
-                let stopMs = (self.now() - take.start).seconds * 1_000
                 self.queue.asyncAfter(deadline: .now() + .milliseconds(600)) {
                     self.lastDiagnostics = take.diagnostics
                     self.take = nil
@@ -212,7 +257,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                         }
                         if let failed = take.failed { continuation.resume(throwing: failed); return }
                         continuation.resume(returning: Recording(url: take.url, stopMs: stopMs,
-                            videoStartMs: (first - take.start).seconds * 1_000, diagnostics: take.diagnostics))
+                            videoStartMs: take.timing.milliseconds(at: first.seconds), diagnostics: take.diagnostics))
                     }
                 }
             }
@@ -220,11 +265,13 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard let take, take.failed == nil, CMSampleBufferDataIsReady(sample),
+        guard CMSampleBufferDataIsReady(sample),
               let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-        guard pts.isNumeric, pts >= take.start else { return }
-        let tMs = (pts - take.start).seconds * 1_000
+        guard pts.isNumeric else { return }
+        observerLock.withLock { frameObserver }?(pixels, pts.seconds)
+        guard let take, take.failed == nil, pts.seconds >= take.timing.recordingStart else { return }
+        let tMs = take.timing.milliseconds(at: pts.seconds)
         take.diagnostics.receivedFrames += 1
         take.diagnostics.width = CVPixelBufferGetWidth(pixels)
         take.diagnostics.height = CVPixelBufferGetHeight(pixels)
@@ -245,7 +292,7 @@ final class SolveCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                 take.diagnostics.writerBackpressureDrops += 1
             }
             // The analysis queue accepts or drops without blocking recording.
-            take.offer(pixels, (pts - take.start).seconds * 1_000)
+            if take.timing.solveStart != nil, tMs >= 0 { take.offer(pixels, tMs) }
         } catch {
             take.failed = error
             take.diagnostics.error = CubePipeline.describe(error)

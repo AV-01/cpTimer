@@ -1,7 +1,7 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
-// Compile the production Foundation-only tracker directly for fast feedback.
+// Compile production Foundation-only tracking and timing logic directly.
 // Camera, Core ML, WebKit and UI remain covered by the iOS Xcode target.
 let package = Package(
     name: "CubeVisionFlowChecks",
@@ -9,11 +9,12 @@ let package = Package(
     targets: [
         .target(name: "CubeVision", path: "App",
             exclude: ["CVModel.h", "CVModel.m", "CubePipeline.swift",
-                      "CubeVisionApp.swift", "DeviceVision.swift", "SolveCamera.swift"],
-            sources: ["SparseOpticalFlow.swift"]),
+                      "CubeVisionApp.swift", "DeviceVision.swift", "SolveCamera.swift",
+                      "HandPoseDetector.swift", "TimerInputCoordinator.swift"],
+            sources: ["SparseOpticalFlow.swift", "TableHandsTrigger.swift", "SolveTiming.swift"]),
         .testTarget(name: "FlowChecks", dependencies: ["CubeVision"], path: "Tests",
             exclude: ["NativeCoreTests.swift", "CubeVisionTests.swift", "NativeModelParityTests.swift",
                       "SimulatorReplayTests.swift"],
-            sources: ["SparseOpticalFlowTests.swift"]),
+            sources: ["SparseOpticalFlowTests.swift", "TableHandsTests.swift", "SolveTimingTests.swift"]),
     ]
 )

@@ -117,6 +117,8 @@ final class CubePipeline: @unchecked Sendable {
     private var busy = false
     private var generation = 0
     private var nextMs: Double?
+    private var firstLiveMs: Double?
+    private var repairInitialFrames = false
     private var lastCameraStamp: (mediaMs: Double, host: Double)?
     private var coreHandle: OpaquePointer?
     private var vision: DeviceVision?
@@ -237,7 +239,7 @@ final class CubePipeline: @unchecked Sendable {
         }
     }
 
-    func begin() async throws {
+    func begin(repairInitialFrames: Bool = false) async throws {
         let expected = gate.withLock { generation }
         try await work {
             try self.checkGeneration(expected)
@@ -251,12 +253,14 @@ final class CubePipeline: @unchecked Sendable {
             self.replaySource = nil
             self.replayWasVideo = false
             self.diagnostics = PipelineDiagnostics()
+            self.repairInitialFrames = repairInitialFrames
             self.gate.withLock {
                 if self.generation == expected {
                     self.offeredFrames = 0
                     self.busyDrops = 0
                     self.cadenceSkips = 0
                     self.nextMs = nil
+                    self.firstLiveMs = nil
                     self.lastCameraStamp = nil
                     self.accepting = true
                 }
@@ -275,6 +279,7 @@ final class CubePipeline: @unchecked Sendable {
         guard !busy else { busyDrops += 1; return }
         guard nextMs.map({ tMs + 2 >= $0 }) ?? true else { cadenceSkips += 1; return }
         nextMs = max((nextMs ?? tMs) + 50, tMs)
+        if firstLiveMs == nil { firstLiveMs = tMs }
         busy = true
         let expected = generation
         queue.async {
@@ -326,7 +331,7 @@ final class CubePipeline: @unchecked Sendable {
                 let ranges = try JSONDecoder().decode([[Double]].self, from: Data(rangesText.utf8))
                     .filter { $0.count == 2 && $0[0].isFinite && $0[1].isFinite && $0[1] >= $0[0] }
                 let empty = self.frame == 0
-                if !empty && ranges.isEmpty {
+                if !empty && ranges.isEmpty && !self.repairInitialFrames {
                     progress(.searchingLive)
                     let report = try self.timed("Live search") {
                         try self.solve(core, vision, scramble: scramble, stopMs: stopMs, top: top, front: front,
@@ -389,9 +394,13 @@ final class CubePipeline: @unchecked Sendable {
                     let ranges = try JSONDecoder().decode([[Double]].self, from: Data(rangesText.utf8))
                         .filter { $0.count == 2 && $0[0].isFinite && $0[1].isFinite && $0[1] >= $0[0] }
                     let empty = self.frame == 0
-                    let intervals = empty ? [[videoStartMs, min(endMs, cutoff)]] : ranges.map { interval in
+                    let missing = ranges.map { interval in
                         interval[1] >= stopMs ? [interval[0], min(endMs, cutoff)] : interval
                     }
+                    let initialEnd = self.repairInitialFrames
+                        ? self.gate.withLock { self.firstLiveMs.map { min($0, stopMs) } } : nil
+                    let intervals = empty ? [[max(0, videoStartMs), min(endMs, cutoff)]]
+                        : SolveTiming.repairIntervals(missing, initialEndMs: initialEnd)
                     try self.timed("Video observation") {
                         try self.observeRecording(asset, track, range: .init(startMs: videoStartMs, endMs: min(endMs, cutoff)),
                             intervals: intervals, cutoff: cutoff, core: core, vision: vision, empty: empty,
@@ -503,6 +512,9 @@ final class CubePipeline: @unchecked Sendable {
             if first == nil { first = pts }
             let tMs = (pts - (first ?? pts)) * 1_000 + range.startMs
             if tMs > cutoff { return false }
+            // A hands-free movie starts while armed. Preserve that media offset,
+            // but never decode pre-solve hand placement as part of the scramble.
+            if tMs < 0 { return true }
             while intervalIndex < intervals.count && tMs > intervals[intervalIndex][1] { intervalIndex += 1 }
             if intervalIndex >= intervals.count { return false }
             guard tMs >= intervals[intervalIndex][0], let pixels = CMSampleBufferGetImageBuffer(sample) else { return true }
