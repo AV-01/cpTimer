@@ -9,23 +9,25 @@ No uploads, server inference, or agent calls at runtime.
 
 ## Product direction and idea backlog
 
-**Current focus: the cube-vision engine.** Native iOS speed is satisfactory to
-the owner; prioritize more forgiving vision and desktop/web/Android reach,
-not more UI or unrelated features. The latency tables below include historical
-browser and older native runs, not a new measurement of the current iOS app.
-Marketing is owner-led; engineering should concentrate on the app and engine.
+**Current design task: a Stockfish-style 3×3 CFOP analysis engine.** Start with
+the [detailed design and T3 handoff](docs/CFOP-ENGINE-DESIGN.md), which records the
+scope, proposed architecture, repository boundaries, validation gates and open
+decisions. The owner requested a sketch to review before implementation.
+Native iOS speed is satisfactory; more forgiving vision and desktop/web/Android
+reach remain separate product directions, not a reason to add unrelated UI.
+The latency tables below include historical browser and older native runs, not
+a new measurement of the current iOS app. Marketing is owner-led.
 
 The following captures the owner's ideas. Future directions are not claims of
 shipped capabilities or validated accuracy.
 
-1. **A Stockfish-style engine for Rubik's Cube solving — future exploration.**
-   Explore an engine that evaluates cube positions and alternative continuations,
-   and can analyze an actual solve against those alternatives. Define what
-   "better" means for cubing: shortest solutions, human-executable speed,
-   move efficiency, or method-specific choices are different objectives.
-   This is an idea to develop, not a claim that the existing coach is such an
-   evaluator. Keep it separate from vision: reconstruct what happened first;
-   evaluate alternative choices afterward.
+1. **A Stockfish-style engine for Rubik's Cube solving — 3×3 CFOP design review.**
+   Evaluate cube positions and alternative continuations, and compare an actual
+   solve with those alternatives. Shortest solutions and practical human speed
+   are different objectives. Keep the evaluator independent of vision and the
+   existing rule-based coach. The [full sketch](docs/CFOP-ENGINE-DESIGN.md)
+   proposes a separate library in this repository, with manually supplied moves
+   or verified reconstructions as inputs; no engine implementation is implied.
 2. **More forgiving camera reconstruction — immediate engine priority.**
    Preserve satisfactory iOS speed while improving tolerance of lighting,
    colors, camera angles, hands/occlusion and ordinary recording conditions.
@@ -71,9 +73,9 @@ shipped capabilities or validated accuracy.
     **1.6.0 (9), TableHands** is the separately versioned hands-free release.
     See [Native iPhone app](#native-iphone-app) for the preserved baseline.
 
-Immediate work remains vision reliability and cross-platform engine reuse.
-The Stockfish-style evaluator is a longer-term direction, not a reason to
-divert into new UI or unrelated features now.
+Next, review the [3×3 CFOP engine design](docs/CFOP-ENGINE-DESIGN.md) before
+implementing it. Preserve the working vision pipeline; no new UI or unrelated
+features are part of this design task.
 
 ## Current latency
 
