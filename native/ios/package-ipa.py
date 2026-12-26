@@ -5,8 +5,13 @@ import os
 import plistlib
 import stat
 import struct
+import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+RELEASE_VERSION = '1.6.0'
+RELEASE_BUILD = '9'
+BUNDLE_IDENTIFIER = 'com.cptimer.cubevision.v150'
 
 
 def iphone_executable(path):
@@ -32,11 +37,17 @@ def iphone_executable(path):
 
 
 def package(app, output):
-    if output.exists():
+    if output.exists() or output.is_symlink():
         raise FileExistsError(f'Refusing to overwrite a preserved IPA: {output}')
     with (app / 'Info.plist').open('rb') as handle:
         info = plistlib.load(handle)
-    if (info.get('CFBundleIdentifier') != 'com.cptimer.cubevision.v150'
+    if (info.get('CFBundleShortVersionString') != RELEASE_VERSION
+            or info.get('CFBundleVersion') != RELEASE_BUILD):
+        raise ValueError(
+            f'Expected CubeVision {RELEASE_VERSION} ({RELEASE_BUILD}); '
+            f"the app identifies as {info.get('CFBundleShortVersionString')!r} "
+            f"({info.get('CFBundleVersion')!r})")
+    if (info.get('CFBundleIdentifier') != BUNDLE_IDENTIFIER
             or not iphone_executable(app / info['CFBundleExecutable'])):
         raise ValueError('Expected an arm64 iPhone Cube-Vision device build')
     for name in ('cube-pose-192.mlmodelc',):
@@ -48,7 +59,10 @@ def package(app, output):
 
     top = f'Payload/{app.name}'
     output.parent.mkdir(parents=True, exist_ok=True)
-    tmp = output.with_suffix('.partial')
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f'{output.name}.', suffix='.partial', dir=output.parent)
+    os.close(descriptor)
+    tmp = Path(temporary)
     try:
         with ZipFile(tmp, 'w', compression=ZIP_DEFLATED, compresslevel=5) as ipa:
             for path in sorted(app.rglob('*')):
@@ -63,7 +77,8 @@ def package(app, output):
         with ZipFile(tmp) as ipa:
             if invalid := ipa.testzip():
                 raise ValueError(f'Corrupt IPA member: {invalid}')
-        tmp.replace(output)
+        # Publish atomically without replacing an IPA created during packaging.
+        os.link(tmp, output)
     finally:
         tmp.unlink(missing_ok=True)
 

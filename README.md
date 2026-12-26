@@ -50,61 +50,74 @@ predates the native implementation below; the PWA remains separate.
 
 ## Native iPhone app
 
-`native/cube-vision` contains **1.4.0 (6), FlowWorker**, a standalone SwiftUI app
-for local signing with iloader. Its bundle ID is `com.cptimer.cubevision.v140`;
-the app name, camera/result headers, build number and commit distinguish it
-from 1.3. Older releases and versioned IPAs are preserved. Free signing's
-active-app limit and renewal requirements still apply; no Apple credentials
-enter CI.
+`native/ios` on branch `native/cube-vision` targets **1.6.0 (9), TableHands**,
+a standalone SwiftUI app for local signing with iloader. Its visible name is
+**CubeVision 1.6**. The bundle ID stays `com.cptimer.cubevision.v150` to reuse
+the existing free-signing slot; 1.6 replaces that installed app rather than
+occupying another slot. Free signing's active-app limit and renewal requirements
+still apply; no Apple credentials enter CI.
 
-**This is an architectural change, not a demonstrated sub-10-second iPhone
-result.** The native >300 s report above is the user's physical-phone run,
-not an emulator measurement. Simulator tests cannot validate phone GPU/ANE
-placement, camera throughput or thermal behavior.
+**Preserved pre-hands-free baseline: 1.5.1 (8), NativeANE.** This significant
+native milestone replaced the WebKit/JavaScript reconstruction worker with a
+C++17 engine, introduced the mixed-precision Core ML path, and added dynamic
+tight cube cropping and post-stop finish capture. Its original
+`CubeVision-1.5.1-b8-803f3f5-NativeANE.ipa` is archived unchanged in the
+[NativeANE baseline prerelease](https://github.com/AV-01/cpTimer/releases/tag/cubevision-ios-v1.5.1-b8),
+at commit `803f3f5576514a77dd443174f35633535dd89e85` from successful
+[CI run 51882404815](https://github.com/AV-01/cpTimer/actions/runs/51882404815).
+Older releases and versioned IPAs remain preserved too.
 
-- **Record:** front/back portrait camera, lower-half guide, scramble/net overlay,
-  hold/release to start, visible solve timer and tap to stop. The original
-  full-frame 720p movie stays on disk. Analysis aspect-fits the actual lower-half
-  rectangle into 192×192 with black padding; it does not stretch the cube.
-- **Track:** native sparse pyramidal Lucas–Kanade optical flow targets 20 Hz.
-  Forward/backward consistency, current RGB patches, feature coverage and cube
-  geometry reject drift/occlusion. Neural refresh is forced within 500 ms and
-  on loss, limited to 10 Hz so failed tracking cannot double neural load.
-  Unknown measurements are not copied solved states.
-- **Compute:** crop/tensor preparation, Apple Core ML and flow stay native.
-  Pose fitting, legal-move search and coaching run in a bundled **WebKit
-  dedicated worker**, replacing the app's JavaScriptCore context. No page,
-  worker script, model or inference is fetched. Runtime/secure-context metadata
-  and separate crop, ML+tensor, flow, bridge/fit and search timings are exported.
-  WebKit execution tier is not claimed as measured.
-- **Finish:** retain live observations; repair missing timestamp ranges rather
-  than re-running inference over the whole clip. Retrying orientation/search
-  reuses those observations. Two distinct finish frames, an observed unsolved
-  state and evidence distinguishing the final turn are still required.
-- **Review:** result time, stage progress, actual cancellation via worker
-  termination, colored CFOP/coach, timestamped orbitable cube replay,
-  seek/step/speed controls and TPS graph. Sharing the original clip/diagnostics
-  is explicit. Capture is paused during processing/result review and resumes
-  for the next solve; the screen stays awake while foregrounded.
+**TableHands is an optional input feature, not a new physical-phone performance
+or accuracy result.** It is **OFF by default** and runs entirely
+on-device without network access. With it disabled, no hand-pose requests run
+and the existing cube reconstruction path remains unchanged. Simulator and
+synthetic tests cannot establish real-hand reliability, phone ANE placement,
+camera throughput or thermal behavior.
 
-The compiled pose model remains **fp32, CPU/GPU allowed**, not proven ANE
-execution. The earlier full-fp16 candidate failed raw coordinate/probability
-parity; it is not silently substituted. “GPU allowed” describes Core ML policy,
-not a profiler result. Removing a CPU geometry bottleneck and reducing model
-calls are separate optimizations.
+- **Optional table-hands timer:** Apple Vision tracks two open hands in separate
+  on-screen table zones. A stable half-second hold arms the timer; confirmed
+  lifting starts it, and a confirmed stable return stops it. Missing or
+  ambiguous hands do not count as a lift. This is a camera-based gesture proxy,
+  **not physical table-contact sensing or a certified timing device**.
+  Enable it in **Details → Table hands**, adjust zone height/width to match the
+  table, then close Details to use the live guides. Turn it off to restore
+  hold/release input; a screen tap remains an emergency stop while running.
+  Recording begins provisionally when armed, so recognition delay does not
+  discard the lift. Timer/reconstruction timestamps share the detected lift
+  origin, and initial frames are repaired from the saved movie.
+- **Record:** front/back unmirrored portrait camera, lower-half acquisition guide,
+  scramble/net overlay and the original full-frame 720p movie on disk. Hand
+  detection shares the camera feed but does not supply cube observations.
+- **Compute:** Accelerate prepares a dynamic tight cube crop for the bundled
+  192×192 Core ML pose model. Convolution/backbone operations use fp16 while
+  sensitive tail operations remain fp32; Core ML allows all compute units.
+  This is ANE-eligible policy, not proof of physical-device ANE placement.
+  Pose fitting, legal-move search and coaching run directly in native C++17,
+  with no runtime WebKit/JavaScript bridge, ONNX fallback or model downloads.
+  The earlier full-fp16 parity failure is not silently substituted.
+- **Finish and review:** retain live observations, repair missing timestamp
+  ranges and capture a short post-stop grace window for finish evidence.
+  Retrying orientation/search reuses observations. Two distinct finish frames,
+  an observed unsolved state and last-turn evidence remain required.
+  Cancellation, colored CFOP/coach, timestamped cube replay, playback controls
+  and TPS graph remain available; sharing clips/diagnostics is explicit.
 
 The `Native iPhone device build` workflow compiles/tests the same source on a
-hosted Mac, then packages `CubeVision-1.4.0-b6-<commit>-FlowWorker.ipa`.
-Its `CubeVision-v1.4.0-b6-FlowWorker` artifact is unsigned for iloader.
-Original media is never required in CI: synthetic replay, flow, worker
-cancellation and Apple raw-output parity checks run there. A local labeled
-clip remains opt-in; no user recording is uploaded by the build.
+hosted Mac, then packages `CubeVision-1.6.0-b9-<commit>-TableHands.ipa`.
+Its `CubeVision-v1.6.0-b9-TableHands` artifact is unsigned for iloader. The
+packager checks embedded version **1.6.0**, build **9**, the retained bundle ID,
+arm64 iPhone executable and compiled model, and refuses to overwrite an IPA.
+SwiftPM runs scoped flow, `TableHandsTests` and `SolveTimingTests` checks; iOS
+Simulator covers native-core/replay, Apple raw-output parity and the actual
+toggle/zone settings UI. Original media is not required
+in CI, and no user recording is uploaded by the build.
 
-**Handoff:** compare the saved `postStopMs` and stage timings on the phone;
-record flow/pose counts, busy drops, repaired ranges and thermal state.
-A timeout, cancellation, rejection or wrong timeline is not a fast success.
-The reference recording establishes the visible workflow, not its internals.
-See [research](gpt_research.md) for budgets, failure modes and evidence limits.
+**Handoff:** compare 1.6 against the preserved 1.5.1 baseline on a physical phone,
+with TableHands both off and on. Measure timer-event accuracy against observed
+hand actions separately from reconstruction correctness, `postStopMs`, stage
+timings, busy drops and thermal state. A timeout, cancellation, rejection or
+wrong timeline is not a fast success. See [research](gpt_research.md) for budgets,
+failure modes and evidence limits.
 
 ## Current primary implementation
 

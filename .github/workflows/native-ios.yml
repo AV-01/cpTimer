@@ -81,11 +81,13 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $tools/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$tools/xcodegen.zip" -d "$tools"
           "$tools/xcodegen/bin/xcodegen" generate
-      - name: Check the native sparse tracker without booting iOS
+      - name: Check native flow and table-hands timing without booting iOS
         run: |
-          set -o pipefail
+          set -eo pipefail
           swift test --package-path native/ios --configuration release --jobs 2 \
             --filter SparseOpticalFlowTests | tee "$RUNNER_TEMP/iphone-flow.log"
+          swift test --package-path native/ios --configuration release --jobs 2 \
+            --filter 'TableHandsTests|SolveTimingTests' | tee "$RUNNER_TEMP/iphone-table-hands.log"
       - name: Compile arm64 iPhone app
         working-directory: native/ios
         run: |
@@ -109,6 +111,10 @@ jobs:
           test -n "$device"
           echo "device=$device" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          app="$RUNNER_TEMP/CubeVisionSimulator/Build/Products/Release-iphonesimulator/CubeVision.app"
+          xcrun simctl install "$device" "$app"
+          xcrun simctl privacy "$device" grant camera com.cptimer.cubevision.v150
       - name: Exercise direct Apple models and replay on iOS Simulator
         working-directory: native/ios
         run: |
@@ -120,19 +126,30 @@ jobs:
           xcodebuild -project CubeVision.xcodeproj -scheme CubeVision -configuration Release \
             -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$RUNNER_TEMP/CubeVisionSimulator" \
             -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -resultBundlePath "$RUNNER_TEMP/CubeVision-tests.xcresult" \
             CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" \
             test-without-building | tee "$RUNNER_TEMP/iphone-simulator.log"
+      - name: Export actual table-hands settings screenshots
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/CubeVision-tests.xcresult" \
+            --output-path "$RUNNER_TEMP/CubeVision-ui"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CubeVision-table-hands-ui
+          path: ${{ runner.temp }}/CubeVision-ui
+          if-no-files-found: error
+          retention-days: 7
       - name: Package the verified device app
         run: |
           set -euo pipefail
           app="$RUNNER_TEMP/CubeVisionDevice/Build/Products/Release-iphoneos/CubeVision.app"
           rm "$app/Models/parity.json"
           python3 -m unittest discover -s native/ios -p 'test_package_ipa.py'
-          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision-1.5.1-b8-${GITHUB_SHA:0:7}-NativeANE.ipa"
+          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision-1.6.0-b9-${GITHUB_SHA:0:7}-TableHands.ipa"
       - uses: actions/upload-artifact@v4
         with:
-          name: CubeVision-v1.5.1-b8-NativeANE
-          path: ${{ runner.temp }}/CubeVision-1.5.1-b8-*-NativeANE.ipa
+          name: CubeVision-v1.6.0-b9-TableHands
+          path: ${{ runner.temp }}/CubeVision-1.6.0-b9-*-TableHands.ipa
           if-no-files-found: error
           retention-days: 7
       - name: Capture the simulator app screen
