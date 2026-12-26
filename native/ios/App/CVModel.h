@@ -20,7 +20,8 @@ NS_ASSUME_NONNULL_BEGIN
     NS_SWIFT_NAME(init(path:edge:));
 - (nullable CVCubeTensor *)predictWithCurrentInput:(NSError **)error
     NS_SWIFT_NAME(predictWithCurrentInput());
-- (nullable CVCubeTensor *)runWithBytes:(const void *)bytes count:(NSUInteger)count error:(NSError **)error;
+- (nullable CVCubeTensor *)runWithBytes:(const void *)bytes count:(NSUInteger)count error:(NSError **)error
+    NS_SWIFT_NAME(run(bytes:count:));
 @end
 
 NS_ASSUME_NONNULL_END
