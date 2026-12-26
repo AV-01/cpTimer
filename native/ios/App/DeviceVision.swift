@@ -223,7 +223,7 @@ final class DeviceVision: @unchecked Sendable {
         let samePad = lastPadSpec.map { $0 == padTuple } ?? false
         if !samePad {
             bgraScratch.withUnsafeMutableBytes { ptr in
-                memset(ptr.baseAddress!, 0, ptr.count)
+                _ = memset(ptr.baseAddress!, 0, ptr.count)
             }
             lastPadSpec = padTuple
         }
@@ -287,25 +287,6 @@ final class DeviceVision: @unchecked Sendable {
         guard err == kvImageNoError else {
             throw visionError("Could not normalize planar RGB model input.")
         }
-    }
-
-    private func frameChanged(_ region: GuidedRegion) -> Bool {
-        var total = 0
-        let xStart = max(1, region.padX)
-        let xEnd = min(edge, region.padX + region.fittedWidth)
-        let yStart = max(1, region.padY)
-        let yEnd = min(edge, region.padY + region.fittedHeight)
-        for y in stride(from: yStart, to: yEnd, by: 3) {
-            for x in stride(from: xStart, to: xEnd, by: 3) {
-                let p = 4 * (y * edge + x)
-                for c in 0..<3 {
-                    let delta = abs(Int(bgraScratch[p + c]) - Int(gateReference[p + c]))
-                    if delta > 4 { return true }
-                    total += delta
-                }
-            }
-        }
-        return Double(total) > 64.0 * 64.0 * 3.0 * 0.75
     }
 
     private func record(_ name: String, _ ms: Double) {
