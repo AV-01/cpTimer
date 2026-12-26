@@ -27,11 +27,11 @@ final class TimerInputCoordinator: ObservableObject {
         self.camera = camera
         self.defaults = defaults
         enabled = defaults.bool(forKey: "tableHands.enabled")
-        let center = defaults.object(forKey: "tableHands.zoneCenter") as? Double ?? 0.78
-        let width = defaults.object(forKey: "tableHands.zoneWidth") as? Double ?? 0.28
-        zoneCenter = min(0.86, max(0.58, center))
-        zoneWidth = min(0.36, max(0.18, width))
-        let configuration = Self.layout(center: zoneCenter, width: zoneWidth)
+        let center = min(0.86, max(0.58, defaults.object(forKey: "tableHands.zoneCenter") as? Double ?? 0.78))
+        let width = min(0.36, max(0.18, defaults.object(forKey: "tableHands.zoneWidth") as? Double ?? 0.28))
+        zoneCenter = center
+        zoneWidth = width
+        let configuration = Self.layout(center: center, width: width)
         self.configuration = configuration
         trigger = TableHandsTrigger(configuration: configuration)
     }
