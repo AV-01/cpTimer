@@ -14,7 +14,7 @@ let package = Package(
             sources: ["SparseOpticalFlow.swift", "TableHandsTrigger.swift", "SolveTiming.swift"]),
         .testTarget(name: "FlowChecks", dependencies: ["CubeVision"], path: "Tests",
             exclude: ["NativeCoreTests.swift", "CubeVisionTests.swift", "NativeModelParityTests.swift",
-                      "SimulatorReplayTests.swift"],
+                      "SimulatorReplayTests.swift", "TimerInputCoordinatorTests.swift"],
             sources: ["SparseOpticalFlowTests.swift", "TableHandsTests.swift", "SolveTimingTests.swift"]),
     ]
 )

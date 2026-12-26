@@ -130,10 +130,14 @@ jobs:
             CODE_SIGNING_ALLOWED=NO ENABLE_TESTABILITY=YES CUBE_VISION_COMMIT="${GITHUB_SHA:0:7}" \
             test-without-building | tee "$RUNNER_TEMP/iphone-simulator.log"
       - name: Export actual table-hands settings screenshots
+        if: ${{ always() && !cancelled() }}
         run: |
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/CubeVision-tests.xcresult" \
-            --output-path "$RUNNER_TEMP/CubeVision-ui"
+          if [ -d "$RUNNER_TEMP/CubeVision-tests.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/CubeVision-tests.xcresult" \
+              --output-path "$RUNNER_TEMP/CubeVision-ui"
+          fi
       - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() }}
         with:
           name: CubeVision-table-hands-ui
           path: ${{ runner.temp }}/CubeVision-ui

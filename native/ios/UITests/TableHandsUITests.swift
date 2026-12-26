@@ -13,10 +13,19 @@ final class TableHandsUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: toggle)
         waitForExpectations(timeout: 30)
-        for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
+        for _ in 0..<4 {
+            if toggle.isHittable && toggle.frame.maxY < app.frame.maxY - 80 { break }
+            app.swipeUp()
+        }
+        let before = XCTAttachment(screenshot: app.screenshot())
+        before.name = "TableHands-before-toggle"
+        before.lifetime = .keepAlways
+        add(before)
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertFalse(app.sliders["timer.zoneHeight"].exists)
-        toggle.tap()
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
+        waitForExpectations(timeout: 5)
         XCTAssertEqual(toggle.value as? String, "1")
         XCTAssertTrue(app.sliders["timer.zoneHeight"].exists)
         XCTAssertTrue(app.sliders["timer.zoneWidth"].exists)
@@ -25,7 +34,9 @@ final class TableHandsUITests: XCTestCase {
         enabled.name = "TableHands-enabled-settings"
         enabled.lifetime = .keepAlways
         add(enabled)
-        toggle.tap()
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        expectation(for: NSPredicate(format: "value == '0'"), evaluatedWith: toggle)
+        waitForExpectations(timeout: 5)
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertFalse(app.sliders["timer.zoneHeight"].exists)
         let disabled = XCTAttachment(screenshot: app.screenshot())
