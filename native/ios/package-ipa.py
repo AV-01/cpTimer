@@ -36,11 +36,9 @@ def package(app, output):
         raise FileExistsError(f'Refusing to overwrite a preserved IPA: {output}')
     with (app / 'Info.plist').open('rb') as handle:
         info = plistlib.load(handle)
-    if (info.get('CFBundleIdentifier') != 'com.cptimer.cubevision.v140'
+    if (info.get('CFBundleIdentifier') != 'com.cptimer.cubevision.v150'
             or not iphone_executable(app / info['CFBundleExecutable'])):
         raise ValueError('Expected an arm64 iPhone Cube-Vision device build')
-    if not (app / 'CubeCore.js').is_file():
-        raise ValueError('The device build is missing CubeCore.js')
     for name in ('cube-pose-192.mlmodelc',):
         directory = app / 'Models' / name
         if not directory.is_dir() or not any(path.is_file() and path.stat().st_size > 0 for path in directory.rglob('*')):

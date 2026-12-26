@@ -8,11 +8,11 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .target(name: "CubeVision", path: "App",
-            exclude: ["CoreRuntime.swift", "CVModel.h", "CVModel.m", "CubePipeline.swift",
+            exclude: ["CVModel.h", "CVModel.m", "CubePipeline.swift",
                       "CubeVisionApp.swift", "DeviceVision.swift", "SolveCamera.swift"],
             sources: ["SparseOpticalFlow.swift"]),
         .testTarget(name: "FlowChecks", dependencies: ["CubeVision"], path: "Tests",
-            exclude: ["CoreRuntimeTests.swift", "CubeVisionTests.swift", "NativeModelParityTests.swift",
+            exclude: ["NativeCoreTests.swift", "CubeVisionTests.swift", "NativeModelParityTests.swift",
                       "SimulatorReplayTests.swift"],
             sources: ["SparseOpticalFlowTests.swift"]),
     ]

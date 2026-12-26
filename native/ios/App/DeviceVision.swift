@@ -30,93 +30,108 @@ private func visionError(_ message: String) -> NSError {
     NSError(domain: "CubeVision.Vision", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
 
-// All pixel conversion, Core ML and optical flow work runs on this serial queue.
-private final class VisionWorker: @unchecked Sendable {
-    let queue = DispatchQueue(label: "CubeVision.native-vision", qos: .userInitiated)
-    let model: CVCubeModel
-    let flow = SparseOpticalFlow()
-    var lastNeural = -Double.infinity
-    var lastFrame = -Double.infinity
-    var seeded = false
-    private var input = [Float](repeating: 0, count: 3 * GuidedRegion.modelEdge * GuidedRegion.modelEdge)
+/// Pure native vision processor: Accelerate vImage crop/normalize straight into
+/// Core ML's reusable tensor, ANE-eligible mixed-fp16 inference, and direct C++ pose fit.
+final class DeviceVision: @unchecked Sendable {
+    private let core: OpaquePointer
+    private let model: CVCubeModel
+    let backend: String
+    private let initializationDetails: String
 
-    init(model: CVCubeModel) { self.model = model }
+    private struct Timing { var count = 0; var total = 0.0; var peak = 0.0 }
+    private var timings: [String: Timing] = [:]
+    private(set) var poseCalls = 0
+    private(set) var gatedFrames = 0
+    private(set) var fitTotalMs = 0.0
+    private(set) var fitMaxMs = 0.0
 
-    struct Result {
-        let rgba: Data
-        let tensor: CVCubeTensor?
-        let features: [FlowFeature]?
-        let cropMs: Double
-        let flowMs: Double?
-        let mlMs: Double?
-        let fraction: Double?
-        let error: Double?
-        var canReacquire = true
+    private let edge = GuidedRegion.modelEdge
+    private var bgraScratch: [UInt8]
+    private var gateReference: [UInt8]
+    private var planeB: [UInt8]
+    private var planeG: [UInt8]
+    private var planeR: [UInt8]
+    private var planeA: [UInt8]
+    private var lastRegion: GuidedRegion?
+    private var lastNeuralMs = -Double.infinity
+    private var lastUsable = false
+
+    var diagnostics: String {
+        let stages = ["crop", "ML + tensor", "C++ fit"].map { name -> String in
+            let t = timings[name] ?? Timing()
+            let mean: Double = t.count == 0 ? 0 : t.total / Double(t.count)
+            return "\(name): \(t.count), " + String(format: "mean %.2fms, max %.2fms", mean, t.peak)
+        }.joined(separator: "\n")
+        return initializationDetails + "\n" + stages + "\ngatedFrames: \(gatedFrames)"
+    }
+
+    init(core: OpaquePointer, models directory: URL) throws {
+        self.core = core
+        model = try CVCubeModel(path: directory.appendingPathComponent("cube-pose-192.mlmodelc").path, edge: 192)
+        backend = "Native ANE/C++ 192 · \(model.backendDescription)"
+        initializationDetails = "Lower-half ROI, aspect-fitted with black padding to 192×192; direct Accelerate -> Core ML -> C++17 fit.\n\(model.diagnostics)"
+        let pixels = edge * edge
+        bgraScratch = [UInt8](repeating: 0, count: pixels * 4)
+        gateReference = [UInt8](repeating: 0, count: pixels * 4)
+        planeB = [UInt8](repeating: 0, count: pixels)
+        planeG = [UInt8](repeating: 0, count: pixels)
+        planeR = [UInt8](repeating: 0, count: pixels)
+        planeA = [UInt8](repeating: 0, count: pixels)
     }
 
     func reset() {
-        queue.sync { flow.reset(); lastNeural = -.infinity; lastFrame = -.infinity; seeded = false }
+        lastNeuralMs = -Double.infinity
+        lastUsable = false
+        lastRegion = nil
     }
 
-    func process(_ buffer: CVPixelBuffer, tMs: Double) throws -> Result {
-        try queue.sync {
-            let elapsed = tMs - lastFrame
-            let cropStart = ProcessInfo.processInfo.systemUptime
-            let rgba = try crop(buffer)
-            let cropMs = (ProcessInfo.processInfo.systemUptime - cropStart) * 1000
-            lastFrame = tMs
-            var flowMs: Double?, fraction: Double?, error: Double?
-            if seeded && elapsed > 0 && elapsed <= 120 && tMs >= lastNeural && tMs - lastNeural < 500 {
-                let start = ProcessInfo.processInfo.systemUptime
-                let tracked = flow.track(rgba: rgba)
-                flowMs = (ProcessInfo.processInfo.systemUptime - start) * 1000
-                fraction = tracked.trackedFraction; error = tracked.meanError
-                if tracked.accepted && tracked.features.reduce(0, { $0 + ($1.color == nil ? 0 : 1) }) >= 6 {
-                    return Result(rgba: rgba, tensor: nil, features: tracked.features, cropMs: cropMs,
-                                  flowMs: flowMs, mlMs: nil, fraction: fraction, error: error,
-                                  canReacquire: tMs - lastNeural >= 98)
-                }
-                seeded = false
-            }
-            // Failed tracking must not double the old 10 Hz neural load. An
-            // unobserved frame is emitted as unknown, never as a copied state.
-            if tMs >= lastNeural && tMs - lastNeural < 98 {
-                return Result(rgba: rgba, tensor: nil, features: [], cropMs: cropMs,
-                              flowMs: flowMs, mlMs: nil, fraction: fraction, error: error, canReacquire: false)
-            }
-            let start = ProcessInfo.processInfo.systemUptime
-            let tensor = try infer(rgba, tMs: tMs)
-            let mlMs = (ProcessInfo.processInfo.systemUptime - start) * 1000
-            return Result(rgba: rgba, tensor: tensor, features: nil, cropMs: cropMs,
-                          flowMs: flowMs, mlMs: mlMs, fraction: fraction, error: error)
+    func startSolve() {
+        reset()
+        timings.removeAll(keepingCapacity: true)
+        poseCalls = 0
+        gatedFrames = 0
+        fitTotalMs = 0
+        fitMaxMs = 0
+    }
+
+    func observe(_ pixelBuffer: CVPixelBuffer, frame: Int, tMs: Double) throws {
+        let cropStart = ProcessInfo.processInfo.systemUptime
+        let region = try prepareBGRA(pixelBuffer)
+        let cropMs = (ProcessInfo.processInfo.systemUptime - cropStart) * 1000
+        record("crop", cropMs)
+
+        if lastUsable && tMs >= lastNeuralMs && (tMs - lastNeuralMs) < 200.0 && !frameChanged(region) {
+            gatedFrames += 1
+            return
         }
-    }
 
-    func seed(_ rgba: Data, features: [FlowFeature]) {
-        queue.sync { flow.seed(rgba: rgba, features: features); seeded = !features.isEmpty }
-    }
-
-    func invalidate() { queue.sync { seeded = false } }
-
-    func reacquire(_ rgba: Data, tMs: Double) throws -> CVCubeTensor {
-        try queue.sync { try infer(rgba, tMs: tMs) }
-    }
-
-    private func infer(_ rgba: Data, tMs: Double) throws -> CVCubeTensor {
-        let size = GuidedRegion.modelEdge * GuidedRegion.modelEdge
-        rgba.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-            for i in 0..<size {
-                input[i] = Float(bytes[4 * i]) / 255
-                input[size + i] = Float(bytes[4 * i + 1]) / 255
-                input[2 * size + i] = Float(bytes[4 * i + 2]) / 255
+        let mlStart = ProcessInfo.processInfo.systemUptime
+        try packPlanarRGB()
+        let tensor = try model.predictWithCurrentInput()
+        let mlMs = (ProcessInfo.processInfo.systemUptime - mlStart) * 1000
+        record("ML + tensor", mlMs)
+        poseCalls += 1
+        lastNeuralMs = tMs
+        bgraScratch.withUnsafeBytes { src in
+            gateReference.withUnsafeMutableBytes { dst in
+                _ = memcpy(dst.baseAddress!, src.baseAddress!, src.count)
             }
         }
-        seeded = false
-        lastNeural = tMs
-        return try input.withUnsafeBytes { try model.run(bytes: $0.baseAddress!, count: UInt($0.count)) }
+
+        guard tensor.dims.count == 3, tensor.dims[0].intValue == 1, tensor.dims[1].intValue == 16 else {
+            throw visionError("Unexpected pose model output shape.")
+        }
+        let anchors = tensor.dims[2].int32Value
+        let fitStart = ProcessInfo.processInfo.systemUptime
+        let usable = cube_core_observe_neural(core, tensor.floatBytes, anchors, Int32(frame), tMs)
+        let fitMs = (ProcessInfo.processInfo.systemUptime - fitStart) * 1000
+        record("C++ fit", fitMs)
+        fitTotalMs += fitMs
+        fitMaxMs = max(fitMaxMs, fitMs)
+        lastUsable = usable
     }
 
-    private func crop(_ buffer: CVPixelBuffer) throws -> Data {
+    private func prepareBGRA(_ buffer: CVPixelBuffer) throws -> GuidedRegion {
         guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
               CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
             throw visionError("The camera did not produce a readable BGRA frame.")
@@ -124,101 +139,93 @@ private final class VisionWorker: @unchecked Sendable {
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw visionError("Missing camera pixels.") }
         let region = GuidedRegion(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
-        let edge = GuidedRegion.modelEdge, stride = CVPixelBufferGetBytesPerRow(buffer)
-        var source = vImage_Buffer(data: base.advanced(by: region.y * stride + region.x * 4),
-            height: vImagePixelCount(region.height), width: vImagePixelCount(region.width), rowBytes: stride)
-        var scaled = Data(count: region.fittedWidth * region.fittedHeight * 4)
-        var rgba = Data(count: edge * edge * 4)
-        let status: vImage_Error = scaled.withUnsafeMutableBytes { (s: UnsafeMutableRawBufferPointer) in
-            rgba.withUnsafeMutableBytes { (d: UnsafeMutableRawBufferPointer) in
-                var resized = vImage_Buffer(data: s.baseAddress!, height: vImagePixelCount(region.fittedHeight),
-                    width: vImagePixelCount(region.fittedWidth), rowBytes: region.fittedWidth * 4)
-                let scaleStatus = vImageScale_ARGB8888(&source, &resized, nil, vImage_Flags(kvImageNoFlags))
-                guard scaleStatus == kvImageNoError else { return scaleStatus }
-                var destination = vImage_Buffer(data: d.baseAddress!.advanced(by: (region.padY * edge + region.padX) * 4),
-                    height: resized.height, width: resized.width, rowBytes: edge * 4)
-                return vImagePermuteChannels_ARGB8888(&resized, &destination, [2, 1, 0, 3], vImage_Flags(kvImageNoFlags))
+        if lastRegion != region {
+            bgraScratch.withUnsafeMutableBytes { ptr in
+                memset(ptr.baseAddress!, 0, ptr.count)
+            }
+            lastRegion = region
+        }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        var source = vImage_Buffer(
+            data: base.advanced(by: region.y * stride + region.x * 4),
+            height: vImagePixelCount(region.height),
+            width: vImagePixelCount(region.width),
+            rowBytes: stride
+        )
+        let status: vImage_Error = bgraScratch.withUnsafeMutableBytes { dstBytes in
+            var dest = vImage_Buffer(
+                data: dstBytes.baseAddress!.advanced(by: (region.padY * edge + region.padX) * 4),
+                height: vImagePixelCount(region.fittedHeight),
+                width: vImagePixelCount(region.fittedWidth),
+                rowBytes: edge * 4
+            )
+            return vImageScale_ARGB8888(&source, &dest, nil, vImage_Flags(kvImageNoFlags))
+        }
+        guard status == kvImageNoError else {
+            throw visionError("Could not resize the camera frame.")
+        }
+        return region
+    }
+
+    private func packPlanarRGB() throws {
+        let pixels = edge * edge
+        let inputPtr = model.inputFloatPointer
+        let err: vImage_Error = bgraScratch.withUnsafeMutableBytes { bgraBytes in
+            planeB.withUnsafeMutableBytes { bBytes in
+                planeG.withUnsafeMutableBytes { gBytes in
+                    planeR.withUnsafeMutableBytes { rBytes in
+                        planeA.withUnsafeMutableBytes { aBytes in
+                            var src = vImage_Buffer(data: bgraBytes.baseAddress!,
+                                height: vImagePixelCount(edge), width: vImagePixelCount(edge), rowBytes: edge * 4)
+                            var vB = vImage_Buffer(data: bBytes.baseAddress!,
+                                height: vImagePixelCount(edge), width: vImagePixelCount(edge), rowBytes: edge)
+                            var vG = vImage_Buffer(data: gBytes.baseAddress!,
+                                height: vImagePixelCount(edge), width: vImagePixelCount(edge), rowBytes: edge)
+                            var vR = vImage_Buffer(data: rBytes.baseAddress!,
+                                height: vImagePixelCount(edge), width: vImagePixelCount(edge), rowBytes: edge)
+                            var vA = vImage_Buffer(data: aBytes.baseAddress!,
+                                height: vImagePixelCount(edge), width: vImagePixelCount(edge), rowBytes: edge)
+                            // BGRA bytes [B, G, R, A] map into (A->B, R->G, G->R, B->A).
+                            let s1 = vImageConvert_ARGB8888toPlanar8(&src, &vB, &vG, &vR, &vA, vImage_Flags(kvImageNoFlags))
+                            guard s1 == kvImageNoError else { return s1 }
+                            var fR = vImage_Buffer(data: inputPtr,
+                                height: vImagePixelCount(edge), width: vImagePixelCount(edge), rowBytes: edge * MemoryLayout<Float>.size)
+                            var fG = vImage_Buffer(data: inputPtr.advanced(by: pixels),
+                                height: vImagePixelCount(edge), width: vImagePixelCount(edge), rowBytes: edge * MemoryLayout<Float>.size)
+                            var fB = vImage_Buffer(data: inputPtr.advanced(by: 2 * pixels),
+                                height: vImagePixelCount(edge), width: vImagePixelCount(edge), rowBytes: edge * MemoryLayout<Float>.size)
+                            let sR = vImageConvert_Planar8toPlanarF(&vR, &fR, 1.0, 0.0, vImage_Flags(kvImageNoFlags))
+                            guard sR == kvImageNoError else { return sR }
+                            let sG = vImageConvert_Planar8toPlanarF(&vG, &fG, 1.0, 0.0, vImage_Flags(kvImageNoFlags))
+                            guard sG == kvImageNoError else { return sG }
+                            return vImageConvert_Planar8toPlanarF(&vB, &fB, 1.0, 0.0, vImage_Flags(kvImageNoFlags))
+                        }
+                    }
+                }
             }
         }
-        guard status == kvImageNoError else { throw visionError("Could not resize and convert the camera frame.") }
-        return rgba
-    }
-}
-
-final class DeviceVision {
-    private let core: CoreRuntime
-    private let worker: VisionWorker
-    let backend: String
-    private let initializationDetails: String
-    private struct Timing { var count = 0; var total = 0.0; var peak = 0.0 }
-    private var timings: [String: Timing] = [:]
-    private var lastFlow = ""
-
-    var diagnostics: String {
-        let stages = ["crop", "ML + tensor", "flow", "JS + bridge"].map { name -> String in
-            let t = timings[name] ?? Timing()
-            let mean: Double = t.count == 0 ? 0 : t.total / Double(t.count)
-            return "\(name): \(t.count), " + String(format: "mean %.2fms, max %.2fms", mean, t.peak)
-        }.joined(separator: "\n")
-        return initializationDetails + "\n" + stages + "\n" + lastFlow
-    }
-
-    init(core: CoreRuntime, models directory: URL) throws {
-        self.core = core
-        let model = try CVCubeModel(path: directory.appendingPathComponent("cube-pose-192.mlmodelc").path, edge: 192)
-        worker = VisionWorker(model: model)
-        backend = "Optical flow / neural 192 / WebKit worker · \(model.backendDescription)"
-        initializationDetails = "Lower-half ROI, aspect-fitted with black padding to 192×192; Core ML compute policy (not measured GPU use).\n\(model.diagnostics)"
-    }
-
-    func reset() { worker.reset() }
-
-    func startSolve() {
-        worker.reset()
-        timings.removeAll(keepingCapacity: true)
-        lastFlow = ""
-    }
-
-    func observe(_ pixelBuffer: CVPixelBuffer, frame: Int, tMs: Double) async throws {
-        let worker = self.worker
-        let result = try await Task.detached(priority: .userInitiated, operation: {
-            try worker.process(pixelBuffer, tMs: tMs)
-        }).value
-        record("crop", result.cropMs)
-        if let ms = result.flowMs { record("flow", ms) }
-        if let ms = result.mlMs { record("ML + tensor", ms) }
-        if let fraction = result.fraction, let error = result.error {
-            lastFlow = String(format: "Last flow: %.1f%% tracked, mean error %.2f", fraction * 100, error)
+        guard err == kvImageNoError else {
+            throw visionError("Could not normalize planar RGB model input.")
         }
-        if let tensor = result.tensor {
-            try await fitNeural(tensor, rgba: result.rgba, frame: frame, tMs: tMs)
-        } else if let features = result.features {
-            let start = ProcessInfo.processInfo.systemUptime
-            let data = try JSONEncoder().encode(features)
-            let objects = try JSONSerialization.jsonObject(with: data)
-            let usable = try await core.call("observeFlow", [objects, frame, tMs])
-            record("JS + bridge", (ProcessInfo.processInfo.systemUptime - start) * 1000)
-            if usable != "true" { worker.invalidate() }
-            if usable != "true" && result.canReacquire {
-                // Good local patches can still violate the cube's geometry, e.g.
-                // an anchor and its sticker center rotate by different amounts.
-                let start = ProcessInfo.processInfo.systemUptime
-                let tensor = try await Task.detached(priority: .userInitiated) {
-                    try worker.reacquire(result.rgba, tMs: tMs)
-                }.value
-                record("ML + tensor", (ProcessInfo.processInfo.systemUptime - start) * 1000)
-                try await fitNeural(tensor, rgba: result.rgba, frame: frame, tMs: tMs)
+    }
+
+    private func frameChanged(_ region: GuidedRegion) -> Bool {
+        var total = 0
+        let xStart = max(1, region.padX)
+        let xEnd = min(edge, region.padX + region.fittedWidth)
+        let yStart = max(1, region.padY)
+        let yEnd = min(edge, region.padY + region.fittedHeight)
+        for y in stride(from: yStart, to: yEnd, by: 3) {
+            for x in stride(from: xStart, to: xEnd, by: 3) {
+                let p = 4 * (y * edge + x)
+                for c in 0..<3 {
+                    let delta = abs(Int(bgraScratch[p + c]) - Int(gateReference[p + c]))
+                    if delta > 4 { return true }
+                    total += delta
+                }
             }
         }
-    }
-
-    private func fitNeural(_ tensor: CVCubeTensor, rgba: Data, frame: Int, tMs: Double) async throws {
-        let start = ProcessInfo.processInfo.systemUptime
-        let text = try await core.call("observeNeural", [tensor.data.base64EncodedString(), tensor.dims, frame, tMs])
-        record("JS + bridge", (ProcessInfo.processInfo.systemUptime - start) * 1000)
-        let features = try JSONDecoder().decode([FlowFeature].self, from: Data(text.utf8))
-        let worker = self.worker
-        await Task.detached(priority: .userInitiated) { worker.seed(rgba, features: features) }.value
+        return Double(total) > 64.0 * 64.0 * 3.0 * 0.75
     }
 
     private func record(_ name: String, _ ms: Double) {

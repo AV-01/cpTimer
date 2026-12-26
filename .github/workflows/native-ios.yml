@@ -65,8 +65,6 @@ jobs:
       - name: Compile Apple models and build offline resources
         run: |
           set -euo pipefail
-          npm ci --no-audit --no-fund
-          node native/ios/build-core.mjs
           mkdir -p native/ios/Generated/Models native/ios/Generated/Notices
           for model in native/ios/Generated/CoreML/*.mlpackage; do
             xcrun coremlcompiler compile "$model" native/ios/Generated/Models
@@ -130,11 +128,11 @@ jobs:
           app="$RUNNER_TEMP/CubeVisionDevice/Build/Products/Release-iphoneos/CubeVision.app"
           rm "$app/Models/parity.json"
           python3 -m unittest discover -s native/ios -p 'test_package_ipa.py'
-          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision-1.4.0-b6-${GITHUB_SHA:0:7}-FlowWorker.ipa"
+          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision-1.5.0-b7-${GITHUB_SHA:0:7}-NativeANE.ipa"
       - uses: actions/upload-artifact@v4
         with:
-          name: CubeVision-v1.4.0-b6-FlowWorker
-          path: ${{ runner.temp }}/CubeVision-1.4.0-b6-*-FlowWorker.ipa
+          name: CubeVision-v1.5.0-b7-NativeANE
+          path: ${{ runner.temp }}/CubeVision-1.5.0-b7-*-NativeANE.ipa
           if-no-files-found: error
           retention-days: 7
       - name: Capture the simulator app screen
@@ -144,8 +142,8 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           app="$RUNNER_TEMP/CubeVisionSimulator/Build/Products/Release-iphonesimulator/CubeVision.app"
           xcrun simctl install "$device" "$app"
-          xcrun simctl privacy "$device" grant camera com.cptimer.cubevision.v140 || true
-          xcrun simctl launch --terminate-running-process "$device" com.cptimer.cubevision.v140
+          xcrun simctl privacy "$device" grant camera com.cptimer.cubevision.v150 || true
+          xcrun simctl launch --terminate-running-process "$device" com.cptimer.cubevision.v150
           sleep 4
           xcrun simctl io "$device" screenshot "$RUNNER_TEMP/CubeVision-screen.png"
       - uses: actions/upload-artifact@v4

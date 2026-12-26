@@ -90,56 +90,35 @@ private struct CoreReport: Decodable {
 
 private enum PipelineError: LocalizedError {
     case resources
-    case javascript(String)
+    case nativeCore(String)
     case video(String)
     case unsolved(String)
 
     var errorDescription: String? {
         switch self {
-        case .resources: "Cube-Vision needs its bundled core and model. Install the complete IPA."
-        case let .javascript(message): message
+        case .resources: "Cube-Vision needs its bundled Core ML model. Install the complete IPA."
+        case let .nativeCore(message): message
         case let .video(message): message
         case let .unsolved(reason): "The recorded moves could not be verified against the scramble. \(reason) The original clip and local diagnostic report are available below; no solve was guessed."
         }
     }
 }
 
-// Synchronous enqueueing makes capture, finish and cancellation barriers ordered
-// even though the operations themselves suspend for the worker.
-private final class SerialTasks: @unchecked Sendable {
-    private let lock = NSLock()
-    private var tail: Task<Void, Never>?
-
-    func enqueue<T>(_ operation: @escaping () async throws -> T) -> Task<T, Error> {
-        lock.lock()
-        let previous = tail
-        let task = Task {
-            await previous?.value
-            return try await operation()
-        }
-        tail = Task { _ = try? await task.value }
-        lock.unlock()
-        return task
-    }
+private func takeCString(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
+    guard let ptr else { return "" }
+    defer { cube_core_free_string(ptr) }
+    return String(cString: ptr)
 }
 
 final class CubePipeline: @unchecked Sendable {
-    private let serial = SerialTasks()
+    private let queue = DispatchQueue(label: "app.cptimer.cubevision.vision", qos: .userInitiated)
     private let gate = NSLock()
     private var accepting = false
     private var busy = false
     private var generation = 0
     private var nextMs: Double?
     private var lastCameraStamp: (mediaMs: Double, host: Double)?
-    // This reference is also published under gate so cancel can interrupt a
-    // worker call without waiting behind the serial queue.
-    private var publishedCore: CoreRuntime?
-    private var offeredFrames = 0
-    private var busyDrops = 0
-    private var cadenceSkips = 0
-
-    // The following state belongs exclusively to serial.
-    private var core: CoreRuntime?
+    private var coreHandle: OpaquePointer?
     private var vision: DeviceVision?
     private var frame = 0
     private var observedTotal = 0
@@ -147,6 +126,13 @@ final class CubePipeline: @unchecked Sendable {
     private var replaySource: URL?
     private var replayWasVideo = false
     private var diagnostics = PipelineDiagnostics()
+    private var offeredFrames = 0
+    private var busyDrops = 0
+    private var cadenceSkips = 0
+
+    deinit {
+        if let coreHandle { cube_core_destroy(coreHandle) }
+    }
 
     static func describe(_ error: Error) -> String {
         let ns = error as NSError
@@ -161,12 +147,11 @@ final class CubePipeline: @unchecked Sendable {
         gate.lock()
         accepting = false
         generation += 1
-        let core = publishedCore
-        let interruption = Task { if let core { try await core.cancel() } }
-        // New operations wait for worker replacement; interruption itself starts
-        // immediately, rather than waiting for a long-running solve.
-        _ = serial.enqueue {
-            try await interruption.value
+        let core = coreHandle
+        if let core { cube_core_cancel(core) }
+        gate.unlock()
+        queue.async {
+            if let core { cube_core_clear_cancel(core) }
             self.vision?.reset()
             self.frame = 0
             self.observedTotal = 0
@@ -174,70 +159,56 @@ final class CubePipeline: @unchecked Sendable {
             self.replaySource = nil
             self.replayWasVideo = false
         }
-        gate.unlock()
     }
 
     func diagnosticReport() async throws -> PipelineDiagnostics {
-        try await serial.enqueue {
+        try await work {
             self.diagnostics.liveError = self.liveError.map(Self.describe)
             self.diagnostics.thermalAtReport = ProcessInfo.processInfo.thermalState.rawValue
             if let vision = self.vision {
                 self.diagnostics.backendDetails = vision.diagnostics
-                    + "\n" + (await self.core?.environmentDescription ?? "WebKit unavailable")
             }
-            if let core = self.core, let snapshot = try? await core.call("observationSnapshot"),
-               snapshot != "[]" || self.diagnostics.observationData == nil {
-                self.diagnostics.observationData = snapshot
+            if let core = self.coreHandle {
+                let snapshot = takeCString(cube_core_snapshot_json(core))
+                if snapshot != "[]" || self.diagnostics.observationData == nil {
+                    self.diagnostics.observationData = snapshot
+                }
             }
             let counts = self.gate.withLock { (self.offeredFrames, self.busyDrops, self.cadenceSkips) }
             self.diagnostics.offeredFrames = counts.0
             self.diagnostics.busyDrops = counts.1
             self.diagnostics.cadenceSkips = counts.2
             return self.diagnostics
-        }.value
+        }
     }
 
-    private func timed<T>(_ name: String, _ action: () async throws -> T) async throws -> T {
+    private func timed<T>(_ name: String, _ action: () throws -> T) rethrows -> T {
         let start = ProcessInfo.processInfo.systemUptime
         let before = observedTotal
-        do {
-            let result = try await action()
-            recordStage(name, start: start, before: before)
-            return result
-        } catch {
-            recordStage(name, start: start, before: before)
-            throw error
+        defer {
+            let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1_000
+            let count = name.lowercased().hasSuffix("search") ? frame : observedTotal - before
+            if let last = diagnostics.stages.last, last.name == name {
+                diagnostics.stages[diagnostics.stages.count - 1] = .init(
+                    name: name, elapsedMs: last.elapsedMs + elapsed, frames: last.frames + count)
+            } else {
+                diagnostics.stages.append(.init(name: name, elapsedMs: elapsed, frames: count))
+            }
         }
+        return try action()
     }
 
-    private func recordStage(_ name: String, start: Double, before: Int) {
-        let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1_000
-        let count = name.lowercased().hasSuffix("search") ? frame : observedTotal - before
-        if let last = diagnostics.stages.last, last.name == name {
-            diagnostics.stages[diagnostics.stages.count - 1] = .init(
-                name: name, elapsedMs: last.elapsedMs + elapsed, frames: last.frames + count)
-        } else {
-            diagnostics.stages.append(.init(name: name, elapsedMs: elapsed, frames: count))
+    private func ensureCore() throws -> OpaquePointer {
+        if let coreHandle { return coreHandle }
+        guard let created = cube_core_create() else {
+            throw PipelineError.nativeCore("Could not initialize native cube core.")
         }
+        gate.withLock { coreHandle = created }
+        return created
     }
 
-    private func loadCore() async throws -> CoreRuntime {
-        if let core, await core.isAvailable { return core }
-        self.vision = nil
-        self.frame = 0
-        self.replaySource = nil
-        guard let script = Bundle.main.url(forResource: "CubeCore", withExtension: "js") else {
-            throw PipelineError.resources
-        }
-        let source = try String(contentsOf: script, encoding: .utf8)
-        let core = try await CoreRuntime.make(source: source)
-        self.core = core
-        gate.withLock { publishedCore = core }
-        return core
-    }
-
-    private func load() async throws -> (CoreRuntime, DeviceVision) {
-        let core = try await loadCore()
+    private func load() throws -> (OpaquePointer, DeviceVision) {
+        let core = try ensureCore()
         if let vision { return (core, vision) }
         guard let resources = Bundle.main.resourceURL else { throw PipelineError.resources }
         let vision = try DeviceVision(core: core, models: resources.appendingPathComponent("Models", isDirectory: true))
@@ -247,34 +218,32 @@ final class CubePipeline: @unchecked Sendable {
 
     @discardableResult
     func prepare() async throws -> String {
-        try await serial.enqueue { try await self.load().1.backend }.value
+        try await work { try self.load().1.backend }
     }
 
     func newScramble() async throws -> String {
-        try await serial.enqueue {
-            let core = try await self.loadCore()
-            let scramble = try await core.call("scramble")
-            guard !scramble.isEmpty else { throw PipelineError.javascript("Could not generate a scramble.") }
+        try await work {
+            let core = try self.ensureCore()
+            let scramble = takeCString(cube_core_scramble(core))
+            guard !scramble.isEmpty else { throw PipelineError.nativeCore("Could not generate a scramble.") }
             return scramble
-        }.value
+        }
     }
 
     func scramblePreview(_ scramble: String) async throws -> String {
-        try await serial.enqueue {
-            let core = try await self.loadCore()
-            return try await core.call("preview", [scramble])
-        }.value
+        try await work {
+            _ = try self.ensureCore()
+            return takeCString(cube_core_preview(scramble))
+        }
     }
 
     func begin() async throws {
-        let task = gate.withLock {
-            let expected = generation
-            return serial.enqueue {
+        let expected = gate.withLock { generation }
+        try await work {
             try self.checkGeneration(expected)
-            let (core, vision) = try await self.load()
+            let (core, vision) = try self.load()
             try self.checkGeneration(expected)
-            _ = try await core.call("reset")
-            try self.checkGeneration(expected)
+            cube_core_reset(core)
             vision.startSolve()
             self.frame = 0
             self.observedTotal = 0
@@ -294,8 +263,6 @@ final class CubePipeline: @unchecked Sendable {
             }
             try self.checkGeneration(expected)
         }
-        }
-        try await task.value
     }
 
     func offer(_ image: CVPixelBuffer, at tMs: Double) {
@@ -310,13 +277,13 @@ final class CubePipeline: @unchecked Sendable {
         nextMs = max((nextMs ?? tMs) + 50, tMs)
         busy = true
         let expected = generation
-        _ = serial.enqueue {
+        queue.async {
             defer { self.gate.withLock { self.busy = false } }
             guard (try? self.checkGeneration(expected)) != nil,
                   self.liveError == nil, let vision = self.vision else { return }
             do {
-                try await self.timed("Live frame") {
-                    try await self.observe(image, tMs, vision: vision, generation: expected)
+                try self.timed("Live frame") {
+                    try self.observe(image, tMs, vision: vision, generation: expected)
                 }
                 try self.checkGeneration(expected)
                 self.diagnostics.liveFrames += 1
@@ -330,136 +297,144 @@ final class CubePipeline: @unchecked Sendable {
                 thorough: Bool = false,
                 progress: @escaping @Sendable (ReconstructionProgress) -> Void) async throws -> SolveReport {
         progress(.checkingCapture)
-        let task = gate.withLock {
+        let (expected, stopHost) = gate.withLock { () -> (Int, Double) in
             accepting = false
-            let expected = generation
-            let stopHost = lastCameraStamp.map { $0.host - ($0.mediaMs - stopMs) / 1_000 }
+            let host = lastCameraStamp.map { $0.host - ($0.mediaMs - stopMs) / 1_000 }
                 ?? ProcessInfo.processInfo.systemUptime
-            return serial.enqueue {
-            do {
+            return (generation, host)
+        }
+
+        do {
+            if let directReport = try await work({ () throws -> SolveReport? in
                 try self.checkGeneration(expected)
-                let (core, vision) = try await self.load()
+                let (core, vision) = try self.load()
                 try self.checkGeneration(expected)
                 self.diagnostics.error = nil
                 self.diagnostics.backend = vision.backend
                 self.diagnostics.backendDetails = vision.diagnostics
-                    + "\n" + (await self.core?.environmentDescription ?? "WebKit unavailable")
                 self.diagnostics.stopMs = stopMs
                 self.diagnostics.videoStartMs = videoStartMs
-                let arguments: [Any] = [scramble, stopMs, top, front]
                 if self.replaySource == video {
-                    let report = try await self.searchRecording(core, vision, arguments, thorough: thorough,
-                        replay: self.replayWasVideo, stopHost: stopHost, generation: expected, progress: progress)
+                    let report = try self.searchRecording(core, vision, scramble: scramble, stopMs: stopMs,
+                        top: top, front: front, thorough: thorough, replay: self.replayWasVideo,
+                        stopHost: stopHost, generation: expected, progress: progress)
                     try self.checkGeneration(expected)
                     return report
                 }
-                // Keep the live failure in diagnostics. The recording can still
-                // repair its missing timestamps without inventing observations.
-                let rangesText = try await core.call("missingRanges", [stopMs])
-                try self.checkGeneration(expected)
+                let rangesText = takeCString(cube_core_missing_ranges_json(core, stopMs))
                 let ranges = try JSONDecoder().decode([[Double]].self, from: Data(rangesText.utf8))
                     .filter { $0.count == 2 && $0[0].isFinite && $0[1].isFinite && $0[1] >= $0[0] }
                 let empty = self.frame == 0
                 if !empty && ranges.isEmpty {
                     self.replaySource = video
                     progress(.searchingLive)
-                    let report = try await self.timed("Live search", {
-                        try await self.solve(core, vision, arguments, standard: false, replay: false, stopHost: stopHost)
-                    })
+                    let report = try self.timed("Live search") {
+                        try self.solve(core, vision, scramble: scramble, stopMs: stopMs, top: top, front: front,
+                            standard: false, replay: false, stopHost: stopHost)
+                    }
                     try self.checkGeneration(expected)
                     if let report { return report }
-                    throw PipelineError.unsolved(try await self.rejectionReason(core, stopMs: stopMs))
+                    throw PipelineError.unsolved(self.rejectionReason(core))
                 }
+                return nil
+            }) {
+                return directReport
+            }
 
-                progress(.findingFrames)
-                let started = ProcessInfo.processInfo.systemUptime
-                let asset = AVURLAsset(url: video)
-                guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                    throw PipelineError.video("No video track was recorded.")
-                }
-                let timeRange = try await track.load(.timeRange)
-                let cutoff = stopMs + 1_000
-                let durationMs = timeRange.duration.seconds * 1_000
-                let endMs = durationMs.isFinite && durationMs > 0 ? videoStartMs + durationMs : cutoff
+            progress(.findingFrames)
+            let findingStarted = ProcessInfo.processInfo.systemUptime
+            let asset = AVURLAsset(url: video)
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                throw PipelineError.video("No video track was recorded.")
+            }
+            let timeRange = try await track.load(.timeRange)
+            let cutoff = stopMs + 1_000
+            let durationMs = timeRange.duration.seconds * 1_000
+            let endMs = durationMs.isFinite && durationMs > 0 ? videoStartMs + durationMs : cutoff
+
+            return try await work {
+                try self.checkGeneration(expected)
+                let (core, vision) = try self.load()
                 self.diagnostics.videoEndMs = endMs
                 self.diagnostics.stages.append(.init(name: "Find video",
-                    elapsedMs: (ProcessInfo.processInfo.systemUptime - started) * 1_000, frames: 0))
-                try self.checkGeneration(expected)
+                    elapsedMs: (ProcessInfo.processInfo.systemUptime - findingStarted) * 1_000, frames: 0))
+                let rangesText = takeCString(cube_core_missing_ranges_json(core, stopMs))
+                let ranges = try JSONDecoder().decode([[Double]].self, from: Data(rangesText.utf8))
+                    .filter { $0.count == 2 && $0[0].isFinite && $0[1].isFinite && $0[1] >= $0[0] }
+                let empty = self.frame == 0
                 let intervals = empty ? [[videoStartMs, min(endMs, cutoff)]] : ranges.map { interval in
                     interval[1] >= stopMs ? [interval[0], min(endMs, cutoff)] : interval
                 }
-                try await self.timed("Video observation") {
-                    try await self.observeRecording(asset, track, range: .init(startMs: videoStartMs, endMs: min(endMs, cutoff)),
+                try self.timed("Video observation") {
+                    try self.observeRecording(asset, track, range: .init(startMs: videoStartMs, endMs: min(endMs, cutoff)),
                         intervals: intervals, cutoff: cutoff, core: core, vision: vision, empty: empty,
                         generation: expected, progress: progress)
                 }
                 try self.checkGeneration(expected)
                 self.replaySource = video
                 self.replayWasVideo = true
-                let report = try await self.searchRecording(core, vision, arguments, thorough: thorough,
-                    replay: true, stopHost: stopHost, generation: expected, progress: progress)
+                let report = try self.searchRecording(core, vision, scramble: scramble, stopMs: stopMs,
+                    top: top, front: front, thorough: thorough, replay: true,
+                    stopHost: stopHost, generation: expected, progress: progress)
                 try self.checkGeneration(expected)
                 return report
-            } catch {
-                if (try? self.checkGeneration(expected)) != nil { self.diagnostics.error = Self.describe(error) }
-                throw error
             }
-        }
-        }
-        return try await task.value
-    }
-
-    private func searchRecording(_ core: CoreRuntime, _ vision: DeviceVision, _ arguments: [Any],
-                                 thorough: Bool, replay: Bool, stopHost: Double, generation: Int,
-                                 progress: @escaping @Sendable (ReconstructionProgress) -> Void) async throws -> SolveReport {
-        progress(.searchingReplay)
-        let quick = try await timed("Replay search") {
-            try await self.solve(core, vision, arguments, standard: false, replay: replay, stopHost: stopHost)
-        }
-        try checkGeneration(generation)
-        if let quick { return quick }
-        let stopMs = arguments[1] as! Double
-        if thorough, try await attemptReason(core, stopMs: stopMs) == "replay-not-solved" {
-            progress(.thoroughSearch)
-            let full = try await timed("Thorough search", {
-                try await self.solve(core, vision, arguments, standard: true, replay: replay, stopHost: stopHost)
-            })
-            try checkGeneration(generation)
-            if let full { return full }
-        }
-        throw PipelineError.unsolved(try await rejectionReason(core, stopMs: stopMs))
-    }
-
-    private func solve(_ core: CoreRuntime, _ vision: DeviceVision, _ arguments: [Any],
-                       standard: Bool, replay: Bool, stopHost: Double) async throws -> SolveReport? {
-        diagnostics.observationData = try await core.call("observationSnapshot")
-        let text: String
-        do {
-            text = try await core.call("solve", arguments + [standard])
         } catch {
-            if let diagnostic = try? await core.call("diagnostics", [arguments[1]]) {
-                diagnostics.observations.append(diagnostic)
+            let failure = Self.describe(error)
+            _ = try? await work {
+                if (try? self.checkGeneration(expected)) != nil { self.diagnostics.error = failure }
             }
             throw error
         }
-        if let diagnostic = try? await core.call("diagnostics", [arguments[1]]) {
-            diagnostics.observations.append(diagnostic)
+    }
+
+    private func searchRecording(_ core: OpaquePointer, _ vision: DeviceVision,
+                                 scramble: String, stopMs: Double, top: String, front: String,
+                                 thorough: Bool, replay: Bool, stopHost: Double, generation: Int,
+                                 progress: @escaping @Sendable (ReconstructionProgress) -> Void) throws -> SolveReport {
+        progress(.searchingReplay)
+        let quick = try timed("Replay search") {
+            try solve(core, vision, scramble: scramble, stopMs: stopMs, top: top, front: front,
+                standard: false, replay: replay, stopHost: stopHost)
         }
+        try checkGeneration(generation)
+        if let quick { return quick }
+        if thorough, attemptReason(core) == "replay-not-solved" {
+            progress(.thoroughSearch)
+            let full = try timed("Thorough search") {
+                try solve(core, vision, scramble: scramble, stopMs: stopMs, top: top, front: front,
+                    standard: true, replay: replay, stopHost: stopHost)
+            }
+            try checkGeneration(generation)
+            if let full { return full }
+        }
+        throw PipelineError.unsolved(rejectionReason(core))
+    }
+
+    private func solve(_ core: OpaquePointer, _ vision: DeviceVision,
+                       scramble: String, stopMs: Double, top: String, front: String,
+                       standard: Bool, replay: Bool, stopHost: Double) throws -> SolveReport? {
+        diagnostics.observationData = takeCString(cube_core_snapshot_json(core))
+        let text = takeCString(cube_core_solve_json(core, scramble, stopMs, top, front, standard, 80))
+        let meanFit = vision.poseCalls > 0 ? vision.fitTotalMs / Double(vision.poseCalls) : 0
+        let diagText = takeCString(cube_core_diagnostics_json(core, stopMs, "native-ane-192",
+            Int32(vision.poseCalls), 0, meanFit, vision.fitMaxMs))
+        diagnostics.observations.append(diagText)
+        diagnostics.backendDetails = vision.diagnostics
         guard let result = try JSONDecoder().decode(CoreReport?.self, from: Data(text.utf8)) else { return nil }
-        let count = Int(try await core.call("count")) ?? 0
         return SolveReport(moves: result.moves, states: result.states, phases: result.phases, tips: result.tips,
             totalMs: result.totalMs, postStopMs: max(0, ProcessInfo.processInfo.systemUptime - stopHost) * 1_000,
-            backend: vision.backend, observations: count, replayedVideo: replay, penalty: result.penalty)
+            backend: vision.backend, observations: Int(cube_core_count(core)),
+            replayedVideo: replay, penalty: result.penalty)
     }
 
-    private func attemptReason(_ core: CoreRuntime, stopMs: Double) async throws -> String? {
-        let text = try await core.call("diagnostics", [stopMs])
-        let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
-        return (object?["attempt"] as? [String: Any])?["reason"] as? String
+    private func attemptReason(_ core: OpaquePointer) -> String {
+        guard let ptr = cube_core_last_reason(core) else { return "" }
+        return String(cString: ptr)
     }
 
-    private func rejectionReason(_ core: CoreRuntime, stopMs: Double) async throws -> String {
-        switch try await attemptReason(core, stopMs: stopMs) {
+    private func rejectionReason(_ core: OpaquePointer) -> String {
+        switch attemptReason(core) {
         case "finish-not-observed":
             return "No stable solved finish was observed on two distinct frames. Re-read the clip and check whether the finish is visible."
         case "unsolved-state-not-observed":
@@ -472,9 +447,9 @@ final class CubePipeline: @unchecked Sendable {
     }
 
     private func observeRecording(_ asset: AVAsset, _ track: AVAssetTrack, range: VideoScanProgress,
-                                  intervals: [[Double]], cutoff: Double, core: CoreRuntime, vision: DeviceVision,
+                                  intervals: [[Double]], cutoff: Double, core: OpaquePointer, vision: DeviceVision,
                                   empty: Bool, generation: Int,
-                                  progress: @escaping @Sendable (ReconstructionProgress) -> Void) async throws {
+                                  progress: @escaping @Sendable (ReconstructionProgress) -> Void) throws {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -492,33 +467,29 @@ final class CubePipeline: @unchecked Sendable {
         var activeInterval = -1
         var scanned = 0
         progress(.readingVideo(fraction: 0, frames: 0))
-        while true {
+        while try autoreleasepool(invoking: {
             try checkGeneration(generation)
-            let next: (CVPixelBuffer?, Double)? = autoreleasepool {
-                guard let sample = output.copyNextSampleBuffer() else { return nil }
-                let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-                return (CMSampleBufferGetImageBuffer(sample), pts)
-            }
-            guard let (pixels, pts) = next else { break }
-            guard pts.isFinite else { continue }
+            guard let sample = output.copyNextSampleBuffer() else { return false }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            guard pts.isFinite else { return true }
             if first == nil { first = pts }
             let tMs = (pts - (first ?? pts)) * 1_000 + range.startMs
-            if tMs > cutoff { break }
+            if tMs > cutoff { return false }
             while intervalIndex < intervals.count && tMs > intervals[intervalIndex][1] { intervalIndex += 1 }
-            if intervalIndex >= intervals.count { break }
-            guard tMs >= intervals[intervalIndex][0], let pixels else { continue }
+            if intervalIndex >= intervals.count { return false }
+            guard tMs >= intervals[intervalIndex][0], let pixels = CMSampleBufferGetImageBuffer(sample) else { return true }
             if activeInterval != intervalIndex {
-                if activeInterval >= 0 && !empty { _ = try await core.call("endRepair") }
+                if activeInterval >= 0 && !empty { cube_core_end_repair(core) }
                 if !empty {
                     vision.reset()
-                    _ = try await core.call("beginRepair")
+                    cube_core_begin_repair(core)
                 }
                 activeInterval = intervalIndex
                 nextSampleMs = nil
             }
-            guard tMs > previous, nextSampleMs.map({ tMs + 2 >= $0 }) ?? true else { continue }
+            guard tMs > previous, nextSampleMs.map({ tMs + 2 >= $0 }) ?? true else { return true }
             nextSampleMs = max((nextSampleMs ?? tMs) + 50, tMs)
-            try await observe(pixels, tMs, vision: vision, generation: generation)
+            try observe(pixels, tMs, vision: vision, generation: generation)
             scanned += 1
             previous = tMs
             let now = ProcessInfo.processInfo.systemUptime
@@ -526,19 +497,26 @@ final class CubePipeline: @unchecked Sendable {
                 progress(.readingVideo(fraction: range.fraction(at: tMs), frames: scanned))
                 lastUpdate = now
             }
-        }
-        if activeInterval >= 0 && !empty { _ = try await core.call("endRepair") }
+            return true
+        }) {}
+        if activeInterval >= 0 && !empty { cube_core_end_repair(core) }
         if let error = reader.error { throw error }
         if empty && scanned == 0 { throw PipelineError.video("The recording contained no readable frames.") }
         progress(.readingVideo(fraction: range.fraction(at: previous), frames: scanned))
     }
 
-    private func observe(_ pixels: CVPixelBuffer, _ tMs: Double, vision: DeviceVision, generation: Int) async throws {
+    private func observe(_ pixels: CVPixelBuffer, _ tMs: Double, vision: DeviceVision, generation: Int) throws {
         try checkGeneration(generation)
         let current = frame
         frame += 1
         observedTotal += 1
-        try await vision.observe(pixels, frame: current, tMs: tMs)
+        try autoreleasepool { try vision.observe(pixels, frame: current, tMs: tMs) }
         try checkGeneration(generation)
+    }
+
+    private func work<T>(_ action: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try autoreleasepool(invoking: action) }) }
+        }
     }
 }

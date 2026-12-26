@@ -5,11 +5,12 @@ options:
 settings:
   base:
     SWIFT_VERSION: '5.0'
+    CLANG_CXX_LANGUAGE_STANDARD: c++17
     CLANG_ENABLE_OBJC_ARC: YES
     DEVELOPMENT_TEAM: ''
     CODE_SIGNING_ALLOWED: NO
-    MARKETING_VERSION: '1.4.0'
-    CURRENT_PROJECT_VERSION: 6
+    MARKETING_VERSION: '1.5.0'
+    CURRENT_PROJECT_VERSION: 7
     CUBE_VISION_COMMIT: local
 targets:
   CubeVision:
@@ -17,8 +18,7 @@ targets:
     platform: iOS
     sources:
       - path: App
-      - path: Generated/CubeCore.js
-        buildPhase: resources
+      - path: Core
       - path: Generated/Models
         type: folder
         buildPhase: resources
@@ -27,15 +27,18 @@ targets:
         buildPhase: resources
     dependencies:
       - sdk: CoreML.framework
+      - sdk: libc++.tbd
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.cptimer.cubevision.v140
+        PRODUCT_BUNDLE_IDENTIFIER: com.cptimer.cubevision.v150
         SWIFT_OBJC_BRIDGING_HEADER: App/CVModel.h
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/Core
         TARGETED_DEVICE_FAMILY: '1'
     info:
       path: Generated/Info.plist
       properties:
-        CFBundleDisplayName: CubeVision 1.4
+        CFBundleDisplayName: CubeVision 1.5
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CubeVisionCommit: $(CUBE_VISION_COMMIT)
@@ -53,7 +56,7 @@ targets:
       - path: Tests
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.cptimer.cubevision.v140.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.cptimer.cubevision.v150.tests
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: CubeVision

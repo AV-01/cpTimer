@@ -10,7 +10,7 @@ import XCTest
 /// timestamps) into temporary storage with `AVAssetWriter`, then drives the public
 /// `CubePipeline.finish(scramble:stopMs:video:videoStartMs:top:front:progress:)` with
 /// `videoStartMs == 0` and a stop timestamp relative to the clip. The core
-/// (`CubeCore.js` in a WebKit worker) and the compiled Core ML pose model are loaded exactly as in
+/// The native C++17 core and the compiled Core ML pose model are loaded exactly as in
 /// production (`prepare()`/`newScramble()`); inference is real and nothing is mocked.
 /// Because the pixels contain no cube, the pipeline must scan the recording and
 /// refuse a result at the finish-evidence gate, without automatically running a
@@ -214,8 +214,6 @@ final class SimulatorReplayTests: XCTestCase {
     }
 
     private func requireBundledRuntime() throws {
-        _ = try XCTUnwrap(Bundle.main.url(forResource: "CubeCore", withExtension: "js"),
-            "CubeCore.js is missing from the app bundle; build the CubeVision target with its Generated resources.")
         let models = try XCTUnwrap(Bundle.main.resourceURL, "The test host has no bundle resources.")
             .appendingPathComponent("Models", isDirectory: true)
         for name in ["cube-pose-192.mlmodelc"] {

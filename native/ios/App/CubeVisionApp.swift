@@ -168,7 +168,7 @@ private final class SolveController: ObservableObject {
             try await camera.begin(url: file) { [pipeline] in pipeline.offer($0, at: $1) }
             capture = SavedCapture(scramble: scramble, videoName: file.lastPathComponent, createdAt: Date(),
                 appVersion: "\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?"))",
-                sourceCommit: Bundle.main.sourceCommit, profile: "Lower half / optical flow / WebKit worker", computeMode: backend,
+                sourceCommit: Bundle.main.sourceCommit, profile: "Lower half / ANE mixed-fp16 / C++17 native core", computeMode: backend,
                 top: top, front: front)
             startClock()
             stage = .recording
@@ -345,7 +345,6 @@ private struct SolveScreen: View {
                 cameraScreen
             }
         }
-        .background(CoreRuntimeHost().frame(width: 1, height: 1).allowsHitTesting(false))
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .task { await model.load() }
@@ -404,7 +403,7 @@ private struct SolveScreen: View {
                         Spacer()
                         VStack(spacing: 2) {
                             Text("CubeVision \(Bundle.main.releaseVersionNumber ?? "?")").font(.caption.bold())
-                            Text("b\(Bundle.main.buildVersionNumber ?? "?") · \(Bundle.main.sourceCommit ?? "local") · FlowWorker")
+                            Text("b\(Bundle.main.buildVersionNumber ?? "?") · \(Bundle.main.sourceCommit ?? "local") · NativeANE")
                                 .font(.system(size: 9, design: .monospaced))
                         }
                         Spacer()

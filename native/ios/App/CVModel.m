@@ -37,6 +37,14 @@ static void ModelError(NSError **error, NSString *message) {
     }
     return self;
 }
+
+- (const float *)floatBytes {
+    return (const float *)_data.bytes;
+}
+
+- (NSInteger)floatCount {
+    return (NSInteger)(_data.length / sizeof(float));
+}
 @end
 
 @implementation CVCubeModel {
@@ -66,9 +74,9 @@ static void ModelError(NSError **error, NSString *message) {
     // CPU testing here is explicit. A simulator cannot verify phone placement.
     policies = @[@(MLComputeUnitsCPUOnly)];
 #else
-    // Float32 ML Programs preserve keypoint confidence and are GPU eligible.
-    // Full fp16 did not meet parity; don't suggest that this graph uses ANE.
-    policies = @[@(MLComputeUnitsCPUAndGPU)];
+    // Mixed fp16/fp32 ML Program: backbone/neck convolutions target the ANE via All,
+    // falling back to CPUAndGPU if needed.
+    policies = @[@(MLComputeUnitsAll), @(MLComputeUnitsCPUAndGPU)];
 #endif
     NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
     for (NSNumber *policy in policies) {
@@ -83,12 +91,14 @@ static void ModelError(NSError **error, NSString *message) {
             if (![input.multiArrayConstraint.shape isEqual:_input.shape] || !output ||
                 output.multiArrayConstraint.dataType != MLMultiArrayDataTypeFloat32) {
                 ModelError(&failure, @"The compiled cube model does not match the versioned tensor interface.");
-            } else if ([self predict:&failure]) {
+            } else if ([self predictWithCurrentInput:&failure]) {
                 double warmupMs = (CFAbsoluteTimeGetCurrent() - start) * 1000;
 #if TARGET_OS_SIMULATOR
                 _backendDescription = @"Apple Core ML (simulator CPU)";
 #else
-                _backendDescription = @"Apple Core ML (GPU allowed, fp32)";
+                _backendDescription = policy.integerValue == MLComputeUnitsAll
+                    ? @"Apple Core ML (ANE/GPU allowed, mixed fp16)"
+                    : @"Apple Core ML (GPU allowed, mixed fp16)";
 #endif
                 [attempts addObject:[NSString stringWithFormat:@"Loaded and predicted %@, computeUnits=%ld, warmup=%.1fms. Core ML selects per-op hardware; this label is a policy, not a measured ANE assignment.",
                     url.lastPathComponent, (long)configuration.computeUnits, warmupMs]];
@@ -100,15 +110,17 @@ static void ModelError(NSError **error, NSString *message) {
             failure.description ?: @"Core ML did not return a model or an output."]];
         _model = nil;
     }
-    ModelError(error, [NSString stringWithFormat:@"Could not initialize the compiled %@ cube model. No slow ONNX/CPU fallback was started.\n%@",
+    ModelError(error, [NSString stringWithFormat:@"Could not initialize the compiled %@ cube model.\n%@",
         edge == 640 ? @"detector" : @"pose", [attempts componentsJoinedByString:@"\n"]]);
     return nil;
 }
 
 - (NSString *)backendDescription { return _backendDescription; }
 - (NSString *)diagnostics { return _diagnostics; }
+- (float *)inputFloatPointer { return (float *)_input.dataPointer; }
+- (NSUInteger)inputByteCount { return _byteCount; }
 
-- (CVCubeTensor *)predict:(NSError **)error {
+- (CVCubeTensor *)predictWithCurrentInput:(NSError **)error {
     id<MLFeatureProvider> result = [_model predictionFromFeatures:_features options:_predictionOptions error:error];
     if (!result) return nil;
     MLMultiArray *array = [result featureValueForName:@"output0"].multiArrayValue;
@@ -125,6 +137,6 @@ static void ModelError(NSError **error, NSString *message) {
         return nil;
     }
     memcpy(_input.dataPointer, bytes, count);
-    return [self predict:error];
+    return [self predictWithCurrentInput:error];
 }
 @end
