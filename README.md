@@ -7,6 +7,74 @@ and Wi-Fi, Bluetooth, and cellular off. Time recording from Stop to the saved
 timeline, and imported local video from Reconstruct to the saved timeline.
 No uploads, server inference, or agent calls at runtime.
 
+## Product direction and idea backlog
+
+**Current focus: the cube-vision engine.** Native iOS speed is satisfactory to
+the owner; prioritize more forgiving vision and desktop/web/Android reach,
+not more UI or unrelated features. The latency tables below include historical
+browser and older native runs, not a new measurement of the current iOS app.
+Marketing is owner-led; engineering should concentrate on the app and engine.
+
+The following captures the owner's ideas. Future directions are not claims of
+shipped capabilities or validated accuracy.
+
+1. **A Stockfish-style engine for Rubik's Cube solving — future exploration.**
+   Explore an engine that evaluates cube positions and alternative continuations,
+   and can analyze an actual solve against those alternatives. Define what
+   "better" means for cubing: shortest solutions, human-executable speed,
+   move efficiency, or method-specific choices are different objectives.
+   This is an idea to develop, not a claim that the existing coach is such an
+   evaluator. Keep it separate from vision: reconstruct what happened first;
+   evaluate alternative choices afterward.
+2. **More forgiving camera reconstruction — immediate engine priority.**
+   Preserve satisfactory iOS speed while improving tolerance of lighting,
+   colors, camera angles, hands/occlusion and ordinary recording conditions.
+   Recover the moves actually performed with a regular cube, without requiring
+   a smart cube; do not replace missing evidence with a plausible solution.
+3. **Hands-on-table timing — optional input, now in TableHands.**
+   Rest both hands to ready, lift them to start, and return them to stop.
+   Keep this modular and toggleable, with manual timing still available.
+   See [Native iPhone app](#native-iphone-app) for the shipped behavior and
+   camera-based contact-estimation limits.
+4. **Desktop application — platform direction.**
+   Bring the cube-vision engine to laptops/desktops, including webcam capture
+   and recorded-video processing. Reuse the engine rather than creating a
+   separate reconstruction algorithm for each operating system.
+5. **Website/browser reconstruction — platform direction.**
+   Investigate a capable desktop/mobile website alongside native apps.
+   Treat browser GPU and media limitations as things to measure, not proof
+   that this can only exist as an installed app.
+6. **Android application — platform direction.**
+   Extend reconstruction beyond iPhone, testing real Android hardware and
+   camera/inference backends rather than assuming iOS performance transfers.
+7. **Other puzzles and solving methods — research direction.**
+   Expand toward 2×2, 4×4 and other cubes/puzzles, with puzzle-specific geometry,
+   state, moves and correctness tests. Investigate different solving methods
+   without making CFOP a requirement of reconstruction. Additional puzzle
+   selectors or static scanning do not establish solve-reconstruction support.
+8. **Affordable optional cloud processing — permitted direction to evaluate.**
+   Low-cost GPU/server processing is acceptable if useful for weaker devices
+   or difficult footage. Measure complete upload/queue/processing latency and
+   cost per correct reconstruction. Preserve local/offline operation; any
+   cloud path must be explicit opt-in, with retention and training consent
+   separate from processing consent. No cloud backend is implied by this idea.
+9. **Ongoing competitor and cuber-needs research — engineering input.**
+   Study other reconstruction tools, their methodology, limitations and what
+   users actually ask for. The owner's
+   [MacBook-webcam reconstruction reference](https://www.reddit.com/r/Cubers/comments/1ysw4t3/automatic_solve_reconstruction_from_a_macbook/)
+   is a reference for methodology and feature discussion. Distinguish prototype
+   demonstrations and advertised support from validated reconstruction.
+   Use findings to guide engine work, not a UI feature race.
+10. **Preserve significant versions — release requirement.**
+    Keep previous versioned IPAs intact and new builds distinguishable.
+    **1.5.1 (8), NativeANE** remains the significant pre-hands-free baseline;
+    **1.6.0 (9), TableHands** is the separately versioned hands-free release.
+    See [Native iPhone app](#native-iphone-app) for the preserved baseline.
+
+Immediate work remains vision reliability and cross-platform engine reuse.
+The Stockfish-style evaluator is a longer-term direction, not a reason to
+divert into new UI or unrelated features now.
+
 ## Current latency
 
 | User-reported run | Timeline moves | Total | Read | Solve |
