@@ -27,9 +27,10 @@ final class TableHandsUITests: XCTestCase {
         expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
         waitForExpectations(timeout: 5)
         XCTAssertEqual(toggle.value as? String, "1")
-        XCTAssertTrue(app.sliders["timer.zoneHeight"].exists)
+        // Form lazily creates rows below the viewport.
+        for _ in 0..<4 where !app.sliders["timer.zoneWidth"].exists { app.swipeUp() }
+        XCTAssertTrue(app.sliders["timer.zoneHeight"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.sliders["timer.zoneWidth"].exists)
-        app.swipeUp()
         let enabled = XCTAttachment(screenshot: app.screenshot())
         enabled.name = "TableHands-enabled-settings"
         enabled.lifetime = .keepAlways
