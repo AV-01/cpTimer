@@ -43,6 +43,16 @@ final class NativeCoreTests: XCTestCase {
         cube_core_end_repair(core)
         XCTAssertEqual(take(cube_core_missing_ranges_json(core, 1000)), "[]")
         XCTAssertEqual(cube_core_count(core), 5)
+        XCTAssertEqual(cube_core_last_t_ms(core), 600)
+
+        var tracked = CubeTrackedBoxC(valid: true, minX: 1, minY: 1, maxX: 2, maxY: 2, featureCount: 1)
+        let rawZeros = [Float](repeating: 0, count: 16 * 756)
+        _ = rawZeros.withUnsafeBufferPointer { buf in
+            cube_core_observe_neural_cropped(core, buf.baseAddress, 756, 6, 700, 10, 20, 0.5, 0, 4, &tracked)
+        }
+        XCTAssertFalse(tracked.valid)
+        XCTAssertEqual(tracked.featureCount, 0)
+        XCTAssertEqual(cube_core_last_t_ms(core), 700)
     }
 
     func testNativePipelineCancelAndReset() async throws {

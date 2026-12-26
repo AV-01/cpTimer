@@ -305,7 +305,8 @@ final class CubePipeline: @unchecked Sendable {
         }
 
         do {
-            if let directReport = try await work({ () throws -> SolveReport? in
+            enum DirectCheck { case solved(SolveReport); case missingRanges; case finishTail }
+            let direct = try await work { () throws -> DirectCheck in
                 try self.checkGeneration(expected)
                 let (core, vision) = try self.load()
                 try self.checkGeneration(expected)
@@ -319,27 +320,39 @@ final class CubePipeline: @unchecked Sendable {
                         top: top, front: front, thorough: thorough, replay: self.replayWasVideo,
                         stopHost: stopHost, generation: expected, progress: progress)
                     try self.checkGeneration(expected)
-                    return report
+                    return .solved(report)
                 }
                 let rangesText = takeCString(cube_core_missing_ranges_json(core, stopMs))
                 let ranges = try JSONDecoder().decode([[Double]].self, from: Data(rangesText.utf8))
                     .filter { $0.count == 2 && $0[0].isFinite && $0[1].isFinite && $0[1] >= $0[0] }
                 let empty = self.frame == 0
                 if !empty && ranges.isEmpty {
-                    self.replaySource = video
                     progress(.searchingLive)
                     let report = try self.timed("Live search") {
                         try self.solve(core, vision, scramble: scramble, stopMs: stopMs, top: top, front: front,
                             standard: false, replay: false, stopHost: stopHost)
                     }
                     try self.checkGeneration(expected)
-                    if let report { return report }
+                    if let report {
+                        self.replaySource = video
+                        return .solved(report)
+                    }
+                    let reason = self.attemptReason(core)
+                    if reason == "finish-not-observed" || reason == "last-turn-not-observed" {
+                        return .finishTail
+                    }
+                    self.replaySource = video
                     throw PipelineError.unsolved(self.rejectionReason(core))
                 }
-                return nil
-            }) {
+                return .missingRanges
+            }
+            if case let .solved(directReport) = direct {
                 return directReport
             }
+            let scanTailOnly = {
+                if case .finishTail = direct { return true }
+                return false
+            }()
 
             progress(.findingFrames)
             let findingStarted = ProcessInfo.processInfo.systemUptime
@@ -358,17 +371,32 @@ final class CubePipeline: @unchecked Sendable {
                 self.diagnostics.videoEndMs = endMs
                 self.diagnostics.stages.append(.init(name: "Find video",
                     elapsedMs: (ProcessInfo.processInfo.systemUptime - findingStarted) * 1_000, frames: 0))
-                let rangesText = takeCString(cube_core_missing_ranges_json(core, stopMs))
-                let ranges = try JSONDecoder().decode([[Double]].self, from: Data(rangesText.utf8))
-                    .filter { $0.count == 2 && $0[0].isFinite && $0[1].isFinite && $0[1] >= $0[0] }
-                let empty = self.frame == 0
-                let intervals = empty ? [[videoStartMs, min(endMs, cutoff)]] : ranges.map { interval in
-                    interval[1] >= stopMs ? [interval[0], min(endMs, cutoff)] : interval
-                }
-                try self.timed("Video observation") {
-                    try self.observeRecording(asset, track, range: .init(startMs: videoStartMs, endMs: min(endMs, cutoff)),
-                        intervals: intervals, cutoff: cutoff, core: core, vision: vision, empty: empty,
-                        generation: expected, progress: progress)
+                if scanTailOnly {
+                    let lastObsMs = cube_core_last_t_ms(core)
+                    let tailStart = max(videoStartMs, lastObsMs >= 0 ? lastObsMs - 150 : stopMs - 150)
+                    let tailEnd = min(endMs, cutoff)
+                    guard tailEnd > tailStart + 40 else {
+                        self.replaySource = video
+                        throw PipelineError.unsolved(self.rejectionReason(core))
+                    }
+                    try self.timed("Video observation") {
+                        try self.observeRecording(asset, track, range: .init(startMs: videoStartMs, endMs: tailEnd),
+                            intervals: [[tailStart, tailEnd]], cutoff: cutoff, core: core, vision: vision, empty: false,
+                            generation: expected, progress: progress)
+                    }
+                } else {
+                    let rangesText = takeCString(cube_core_missing_ranges_json(core, stopMs))
+                    let ranges = try JSONDecoder().decode([[Double]].self, from: Data(rangesText.utf8))
+                        .filter { $0.count == 2 && $0[0].isFinite && $0[1].isFinite && $0[1] >= $0[0] }
+                    let empty = self.frame == 0
+                    let intervals = empty ? [[videoStartMs, min(endMs, cutoff)]] : ranges.map { interval in
+                        interval[1] >= stopMs ? [interval[0], min(endMs, cutoff)] : interval
+                    }
+                    try self.timed("Video observation") {
+                        try self.observeRecording(asset, track, range: .init(startMs: videoStartMs, endMs: min(endMs, cutoff)),
+                            intervals: intervals, cutoff: cutoff, core: core, vision: vision, empty: empty,
+                            generation: expected, progress: progress)
+                    }
                 }
                 try self.checkGeneration(expected)
                 self.replaySource = video

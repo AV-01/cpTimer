@@ -128,11 +128,11 @@ jobs:
           app="$RUNNER_TEMP/CubeVisionDevice/Build/Products/Release-iphoneos/CubeVision.app"
           rm "$app/Models/parity.json"
           python3 -m unittest discover -s native/ios -p 'test_package_ipa.py'
-          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision-1.5.0-b7-${GITHUB_SHA:0:7}-NativeANE.ipa"
+          python3 native/ios/package-ipa.py "$app" "$RUNNER_TEMP/CubeVision-1.5.1-b8-${GITHUB_SHA:0:7}-NativeANE.ipa"
       - uses: actions/upload-artifact@v4
         with:
-          name: CubeVision-v1.5.0-b7-NativeANE
-          path: ${{ runner.temp }}/CubeVision-1.5.0-b7-*-NativeANE.ipa
+          name: CubeVision-v1.5.1-b8-NativeANE
+          path: ${{ runner.temp }}/CubeVision-1.5.1-b8-*-NativeANE.ipa
           if-no-files-found: error
           retention-days: 7
       - name: Capture the simulator app screen

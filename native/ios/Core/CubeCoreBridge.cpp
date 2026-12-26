@@ -96,26 +96,74 @@ char* cube_core_preview(const char* scramble) {
   return dupString(cube::faceletsToString(f));
 }
 
-bool cube_core_observe_neural(CubeCoreHandle* handle,
-                              const float* rawOutput,
-                              int32_t anchors,
-                              int32_t frame,
-                              double tMs) {
-  if (!handle || !rawOutput || anchors <= 0) return false;
+bool cube_core_observe_neural_cropped(CubeCoreHandle* handle,
+                                      const float* rawOutput,
+                                      int32_t anchors,
+                                      int32_t frame,
+                                      double tMs,
+                                      double cropX,
+                                      double cropY,
+                                      double cropScale,
+                                      double padX,
+                                      double padY,
+                                      CubeTrackedBoxC* outBox) {
+  if (outBox) *outBox = CubeTrackedBoxC{false, 0, 0, 0, 0, 0};
+  if (!handle || !rawOutput || anchors <= 0 || !(cropScale > 0.0)) return false;
   std::vector<cube::StickerPoint> points;
   std::vector<cube::GridLandmark> landmarks;
   cube::readPoseOutput(rawOutput, anchors, GUIDED_EDGE, GUIDED_EDGE, points, landmarks);
-  const double scale = MODEL_CROP_SIDE / GUIDED_EDGE;
-  for (auto& p : points) { p.x *= scale; p.y *= scale; }
-  for (auto& l : landmarks) { l.x *= scale; l.y *= scale; }
+  const double s288 = MODEL_CROP_SIDE / GUIDED_EDGE;
+  for (auto& p : points) { p.x *= s288; p.y *= s288; }
+  for (auto& l : landmarks) { l.x *= s288; l.y *= s288; }
   cube::FrameObservation obs{};
-  handle->tracker.process(frame, tMs, true, points, landmarks, {0, 0, scale, 0, 0}, obs);
+  handle->tracker.process(
+      frame, tMs, true, points, landmarks,
+      {cropX, cropY, cropScale * s288, padX * s288, padY * s288}, obs);
+
+  if (outBox) {
+    outBox->featureCount = static_cast<int32_t>(points.size() + landmarks.size());
+    auto toSourceX = [&](double v288) { return (v288 / s288 - padX) / cropScale + cropX; };
+    auto toSourceY = [&](double v288) { return (v288 / s288 - padY) / cropScale + cropY; };
+    if (obs.cubeFound && obs.hasBox) {
+      outBox->valid = true;
+      outBox->minX = toSourceX(obs.boxMinX);
+      outBox->minY = toSourceY(obs.boxMinY);
+      outBox->maxX = toSourceX(obs.boxMaxX);
+      outBox->maxY = toSourceY(obs.boxMaxY);
+    } else if (outBox->featureCount >= 4) {
+      double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+      for (const auto& p : points) {
+        double sx = toSourceX(p.x), sy = toSourceY(p.y);
+        minX = std::min(minX, sx); minY = std::min(minY, sy);
+        maxX = std::max(maxX, sx); maxY = std::max(maxY, sy);
+      }
+      for (const auto& l : landmarks) {
+        double sx = toSourceX(l.x), sy = toSourceY(l.y);
+        minX = std::min(minX, sx); minY = std::min(minY, sy);
+        maxX = std::max(maxX, sx); maxY = std::max(maxY, sy);
+      }
+      outBox->valid = true;
+      outBox->minX = minX;
+      outBox->minY = minY;
+      outBox->maxX = maxX;
+      outBox->maxY = maxY;
+    }
+  }
+
   if (!handle->observations.empty() && handle->observations.back().tMs == tMs) {
     handle->observations.back() = std::move(obs);
   } else {
     handle->observations.push_back(std::move(obs));
   }
   return obsHasUsableStickers(handle->observations.back());
+}
+
+bool cube_core_observe_neural(CubeCoreHandle* handle,
+                              const float* rawOutput,
+                              int32_t anchors,
+                              int32_t frame,
+                              double tMs) {
+  return cube_core_observe_neural_cropped(handle, rawOutput, anchors, frame, tMs, 0.0, 0.0, 1.0, 0.0, 0.0, nullptr);
 }
 
 bool cube_core_observe_flow(CubeCoreHandle* handle,
@@ -167,6 +215,11 @@ void cube_core_end_repair(CubeCoreHandle* handle) {
 
 int32_t cube_core_count(const CubeCoreHandle* handle) {
   return handle ? static_cast<int32_t>(handle->observations.size()) : 0;
+}
+
+double cube_core_last_t_ms(const CubeCoreHandle* handle) {
+  if (!handle || handle->observations.empty()) return -1.0;
+  return handle->observations.back().tMs;
 }
 
 char* cube_core_missing_ranges_json(const CubeCoreHandle* handle, double stopMs) {

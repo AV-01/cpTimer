@@ -18,6 +18,15 @@ typedef struct CubeFlowFeatureC {
   int32_t kind;   // -1 if sticker point, else 0..2
 } CubeFlowFeatureC;
 
+typedef struct CubeTrackedBoxC {
+  bool valid;
+  double minX;
+  double minY;
+  double maxX;
+  double maxY;
+  int32_t featureCount;
+} CubeTrackedBoxC;
+
 CubeCoreHandle* cube_core_create(void);
 void cube_core_destroy(CubeCoreHandle* handle);
 
@@ -34,6 +43,18 @@ bool cube_core_observe_neural(CubeCoreHandle* handle,
                               int32_t frame,
                               double tMs);
 
+bool cube_core_observe_neural_cropped(CubeCoreHandle* handle,
+                                      const float* rawOutput,
+                                      int32_t anchors,
+                                      int32_t frame,
+                                      double tMs,
+                                      double cropX,
+                                      double cropY,
+                                      double cropScale,
+                                      double padX,
+                                      double padY,
+                                      CubeTrackedBoxC* outBox);
+
 bool cube_core_observe_flow(CubeCoreHandle* handle,
                             const CubeFlowFeatureC* features,
                             int32_t featureCount,
@@ -44,6 +65,7 @@ void cube_core_begin_repair(CubeCoreHandle* handle);
 void cube_core_end_repair(CubeCoreHandle* handle);
 
 int32_t cube_core_count(const CubeCoreHandle* handle);
+double cube_core_last_t_ms(const CubeCoreHandle* handle);
 char* cube_core_missing_ranges_json(const CubeCoreHandle* handle, double stopMs);
 char* cube_core_snapshot_json(const CubeCoreHandle* handle);
 char* cube_core_diagnostics_json(const CubeCoreHandle* handle,

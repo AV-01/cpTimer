@@ -58,6 +58,11 @@ struct FrameObservation {
   bool hasPoseTrack = false;
   int poseTrackIdx = 0;
   std::array<double, 24> poseTrackCost{};
+  bool hasBox = false;
+  double boxMinX = 0;
+  double boxMinY = 0;
+  double boxMaxX = 0;
+  double boxMaxY = 0;
 };
 
 struct SlabTurn {

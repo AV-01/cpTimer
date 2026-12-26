@@ -182,9 +182,9 @@ private final class SolveController: ObservableObject {
         processingStarted = ProcessInfo.processInfo.systemUptime
         solveTicker?.cancel()
         stage = .finishing
-        showingResult = !interruption
         do {
             let clip = try await camera.stop()
+            showingResult = !interruption
             solveClockMs = clip.stopMs
             capture?.stopMs = clip.stopMs
             capture?.videoStartMs = clip.videoStartMs

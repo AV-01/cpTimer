@@ -1162,8 +1162,18 @@ bool ModelObservationTracker::process(int frame, double tMs, bool hasBox,
   std::vector<std::array<Pt, 4>> liveQuads;
   liveQuads.reserve(live.size());
   std::array<double, 6> areas{};
+  double bMinX = std::numeric_limits<double>::infinity();
+  double bMinY = std::numeric_limits<double>::infinity();
+  double bMaxX = -std::numeric_limits<double>::infinity();
+  double bMaxY = -std::numeric_limits<double>::infinity();
   for (const auto& s : live) {
     liveQuads.push_back(s.quad);
+    for (int k = 0; k < 4; ++k) {
+      bMinX = std::min(bMinX, s.quad[k][0]);
+      bMinY = std::min(bMinY, s.quad[k][1]);
+      bMaxX = std::max(bMaxX, s.quad[k][0]);
+      bMaxY = std::max(bMaxY, s.quad[k][1]);
+    }
     int side = sideOfNormal(mulVec(orient, s.bodyNormal));
     double area = 0;
     for (int i = 0; i < 4; ++i) {
@@ -1171,6 +1181,13 @@ bool ModelObservationTracker::process(int frame, double tMs, bool hasBox,
       area += s.quad[i][0] * s.quad[j][1] - s.quad[j][0] * s.quad[i][1];
     }
     areas[side] += std::abs(area) * 0.5;
+  }
+  if (!live.empty() && std::isfinite(bMinX) && std::isfinite(bMaxX)) {
+    outObs.hasBox = true;
+    outObs.boxMinX = bMinX;
+    outObs.boxMinY = bMinY;
+    outObs.boxMaxX = bMaxX;
+    outObs.boxMaxY = bMaxY;
   }
   double maxArea = *std::max_element(areas.begin(), areas.end());
   auto reads = assignStickerPoints(liveQuads, points);
