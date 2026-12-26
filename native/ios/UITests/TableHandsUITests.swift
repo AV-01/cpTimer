@@ -23,7 +23,11 @@ final class TableHandsUITests: XCTestCase {
         add(before)
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertFalse(app.sliders["timer.zoneHeight"].exists)
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        // SwiftUI exposes both the identified row and its native UISwitch.
+        // The row includes noninteractive padding; operate the native control.
+        let control = app.switches.matching(NSPredicate(format: "identifier != %@", "timer.tableHandsToggle")).firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        control.tap()
         expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
         waitForExpectations(timeout: 5)
         XCTAssertEqual(toggle.value as? String, "1")
@@ -35,7 +39,7 @@ final class TableHandsUITests: XCTestCase {
         enabled.name = "TableHands-enabled-settings"
         enabled.lifetime = .keepAlways
         add(enabled)
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        control.tap()
         expectation(for: NSPredicate(format: "value == '0'"), evaluatedWith: toggle)
         waitForExpectations(timeout: 5)
         XCTAssertEqual(toggle.value as? String, "0")
