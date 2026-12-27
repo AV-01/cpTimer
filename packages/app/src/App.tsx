@@ -968,6 +968,8 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
         scrambleType={view === 'timer' ? scrambleTypePicker : undefined}
         pickers={view === 'timer'}
         onPalette={() => setPaletteOpen(true)}
+        onTrainer={() => setView(view === 'trainer' ? 'timer' : 'trainer')}
+        trainerActive={view === 'trainer'}
         onDownloads={() => setDownloadsOpen(true)}
         onSettings={() => setSettingsTab('timer')}
         onAppearance={() => setSettingsTab('appearance')}

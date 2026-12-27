@@ -65,6 +65,8 @@ interface Props {
   /** Show the puzzle, session and cube pickers; off on pages they do nothing for (Insights picks its own event). */
   pickers?: boolean;
   onPalette: () => void;
+  onTrainer: () => void;
+  trainerActive?: boolean;
   onDownloads: () => void;
   onSettings: () => void;
   /** Settings › Appearance (themes, with a link to the theme store). */
@@ -91,6 +93,8 @@ export function TopBar({
   scrambleType,
   pickers = true,
   onPalette,
+  onTrainer,
+  trainerActive = false,
   onDownloads,
   onSettings,
   onAppearance,
@@ -182,6 +186,7 @@ export function TopBar({
         {layoutEditing !== undefined && (
           <ActionButton icon="layout" label="Edit layout" pressed={layoutEditing} onClick={onEditLayout} />
         )}
+        <ActionButton icon="target" label="OLL / PLL / F2L trainer" pressed={trainerActive} onClick={onTrainer} />
         <ActionButton icon="download" label="Apps & downloads" onClick={onDownloads} />
         <ActionButton icon="palette" label="Appearance" onClick={onAppearance} />
         <ActionButton icon="settings" label="Settings" shortcut="Mod+," onClick={onSettings} />

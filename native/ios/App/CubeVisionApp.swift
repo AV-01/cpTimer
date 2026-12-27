@@ -390,12 +390,35 @@ private final class SolveController: ObservableObject {
     }
 
     private var historyStore: SolveHistoryStore { SolveHistoryStore(folder: folder) }
+    private var trainerStore: LastLayerTrainerStore { LastLayerTrainerStore(folder: folder) }
     private var reviewsFolder: URL { folder.appendingPathComponent("Reviews", isDirectory: true) }
 
     private func reviewURL(_ videoName: String) -> URL? {
         guard let id = UUID(uuidString: (videoName as NSString).deletingPathExtension),
               (videoName as NSString).pathExtension == "mov" else { return nil }
         return reviewsFolder.appendingPathComponent(id.uuidString + ".json")
+    }
+
+    func loadTrainerState() -> LastLayerPersistedState {
+        (try? trainerStore.load()) ?? LastLayerPersistedState()
+    }
+
+    func saveTrainerState(_ state: LastLayerPersistedState) {
+        try? trainerStore.save(state)
+    }
+
+    func lastLayerObservations() -> [LastLayerObservation] {
+        var result: [LastLayerObservation] = []
+        for entry in history where entry.hasReview {
+            guard let solve = archivedReview(entry.videoName), solve.suspectMove == nil else { continue }
+            for phase in solve.report.phases {
+                guard let caseId = LastLayerCatalog.normalizeCaseId(label: phase.label, caseName: phase.caseName),
+                      phase.durationMs.isFinite, phase.durationMs > 0 else { continue }
+                result.append(LastLayerObservation(caseId: caseId, durationMs: phase.durationMs,
+                                                   date: entry.date, source: .solve, moveCount: phase.moveCount))
+            }
+        }
+        return result
     }
 
     func archivedReview(_ videoName: String) -> SavedSolve? {
@@ -525,6 +548,7 @@ private struct SolveScreen: View {
     @State private var holdStarted: Date?
     @State private var details = false
     @State private var showHistory = false
+    @State private var showTrainer = false
     @State private var historyReview: SavedSolve?
     @State private var historyReviewMissing = false
     @State private var reconstruction = false
@@ -575,9 +599,14 @@ private struct SolveScreen: View {
         .onChange(of: reviewing) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
         .onChange(of: showHistory) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
         .sheet(isPresented: $showHistory) {
-            SolveHistoryView(entries: model.history, storageNotice: model.historyNotice) { entry in
+            SolveHistoryView(entries: model.history, storageNotice: model.historyNotice, openTrainer: { showTrainer = true }) { entry in
                 if let review = model.archivedReview(entry.videoName) { historyReview = review }
                 else { historyReviewMissing = true }
+            }
+            .sheet(isPresented: $showTrainer) {
+                LastLayerTrainerView(solveObservations: model.lastLayerObservations(),
+                                     state: model.loadTrainerState(),
+                                     onSave: model.saveTrainerState)
             }
             .sheet(item: $historyReview) { solve in
                 ReconstructionView(report: solve.report, suspectMove: solve.suspectMove) { move in

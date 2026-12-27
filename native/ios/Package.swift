@@ -10,11 +10,11 @@ let package = Package(
         .target(name: "CubeVision", path: "App",
             exclude: ["CVModel.h", "CVModel.m", "CubePipeline.swift",
                       "CubeVisionApp.swift", "DeviceVision.swift", "SolveCamera.swift",
-                      "HandPoseDetector.swift", "TimerInputCoordinator.swift", "SolveHistoryView.swift"],
-            sources: ["SparseOpticalFlow.swift", "TableHandsTrigger.swift", "SolveTiming.swift", "SolveHistory.swift"]),
+                      "HandPoseDetector.swift", "TimerInputCoordinator.swift", "SolveHistoryView.swift", "LastLayerTrainerView.swift"],
+            sources: ["SparseOpticalFlow.swift", "TableHandsTrigger.swift", "SolveTiming.swift", "SolveHistory.swift", "LastLayerTrainer.swift"]),
         .testTarget(name: "FlowChecks", dependencies: ["CubeVision"], path: "Tests",
             exclude: ["NativeCoreTests.swift", "CubeVisionTests.swift", "NativeModelParityTests.swift",
                       "SimulatorReplayTests.swift", "TimerInputCoordinatorTests.swift"],
-            sources: ["SparseOpticalFlowTests.swift", "TableHandsTests.swift", "SolveTimingTests.swift", "SolveHistoryTests.swift"]),
+            sources: ["SparseOpticalFlowTests.swift", "TableHandsTests.swift", "SolveTimingTests.swift", "SolveHistoryTests.swift", "LastLayerTrainerTests.swift"]),
     ]
 )

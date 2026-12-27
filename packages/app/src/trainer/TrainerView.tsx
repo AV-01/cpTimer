@@ -105,7 +105,7 @@ export function TrainerView() {
                 {loaded && solveCount === 0 ? (
                   <>
                     <p>
-                      The trainer reads every case from solves that have moves (virtual cube or smart cube), and from your drills. Mark cases you have not learned in the grid, or drill a set.
+                      The trainer reads every case from solves that have moves (camera/video reconstructions, virtual cube, or smart cube), and from your drills. Mark cases you have not learned in the grid, or drill a set.
                     </p>
                   </>
                 ) : (

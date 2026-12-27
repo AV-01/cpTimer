@@ -87,7 +87,7 @@ jobs:
           swift test --package-path native/ios --configuration release --jobs 2 \
             --filter SparseOpticalFlowTests | tee "$RUNNER_TEMP/iphone-flow.log"
           swift test --package-path native/ios --configuration release --jobs 2 \
-            --filter 'TableHandsTests|SolveTimingTests|SolveHistoryTests' | tee "$RUNNER_TEMP/iphone-table-hands.log"
+            --filter 'TableHandsTests|SolveTimingTests|SolveHistoryTests|LastLayerTrainerTests' | tee "$RUNNER_TEMP/iphone-table-hands.log"
       - name: Compile arm64 iPhone app
         working-directory: native/ios
         run: |

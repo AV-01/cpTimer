@@ -4,6 +4,7 @@ import SwiftUI
 struct SolveHistoryView: View {
     let entries: [SolveHistoryEntry]
     let storageNotice: String?
+    var openTrainer: (() -> Void)? = nil
     let openReview: (SolveHistoryEntry) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -62,7 +63,18 @@ struct SolveHistoryView: View {
                 }
             }
             .navigationTitle("Solve history")
-            .toolbar { Button("Done") { dismiss() } }
+            .toolbar {
+                if let openTrainer {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { openTrainer() } label: {
+                            Label("OLL / PLL", systemImage: "target")
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
         .preferredColorScheme(.dark)
     }
