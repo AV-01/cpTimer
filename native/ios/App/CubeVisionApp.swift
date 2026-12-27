@@ -431,7 +431,7 @@ private final class SolveController: ObservableObject {
                 if let saved, saved.report.totalMs.isFinite, saved.report.totalMs > 0 {
                     let existing = recovered[saved.videoName]
                     let legacyURL = folder.appendingPathComponent("latest.json")
-                    let date = existing?.date ?? (try? legacyURL.resourceValues(forKeys: [.contentModificationDate]).contentModificationDate) ?? Date()
+                    let date = existing?.date ?? (try? legacyURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
                     try writeReview(saved, asLatest: false)
                     recovered[saved.videoName] = SolveHistoryEntry(videoName: saved.videoName,
                         scramble: saved.scramble, date: date, timeMs: saved.report.totalMs,
