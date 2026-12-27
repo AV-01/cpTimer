@@ -21,20 +21,21 @@ A living backlog of improvements and ideas suggested by the owner. Items here ar
    - Settle scoring/objective decisions clearly separating exact counts, heuristic rankings, and estimated human execution cost.
    - Keep the evaluator independent of vision (`packages/cfop`).
 
-4. **Solve history, stats & UI polish** *(ongoing)*
-   - Build on the new local solve history (`ao5`, `ao12`, `ao100`, best single, mean, recent-times chart) on iOS and desktop.
-   - Streamline the overall UI and improve polish (visual pass later).
-   - Add a **light mode** for iOS CubeVision.
+4. **Better UI** *(cross-platform)*
+   - Full UI/UX pass to make both desktop/web and iOS CubeVision look and feel significantly cleaner, more modern, and easier to navigate (visual polish, spacing, hierarchy, streamlined workflows, and a **light mode** for iOS CubeVision).
 
-5. **OLL & PLL trainer polish**
+5. **Solve history & stats** *(ongoing)*
+   - Build on the new local solve history (`ao5`, `ao12`, `ao100`, best single, mean, recent-times chart) on iOS and desktop.
+
+6. **OLL & PLL trainer polish**
    - Desktop/web already has the full F2L/OLL/PLL trainer (exposed in the top bar); iOS now has `LastLayerTrainer` (`21 PLL` / `57 OLL` + auto-tracking from verified solves).
    - Next improvements: test the iOS trainer UI on a physical iPhone, add visual case diagrams on iOS, split recognition vs. execution where timing allows, and tie spaced-repetition / weakness drills directly to CFOP engine grades.
 
-6. **Multi-platform downloads & prebuilt desktop installers**
+7. **Multi-platform downloads & prebuilt desktop installers**
    - Publish **CubeVision `1.6.2 (b11)`** (and newer CI builds) to GitHub Releases and update the **Apps & downloads** dialog links in `packages/app`.
    - Investigate prebuilt installers/packages for **Linux** (`.AppImage` / `.deb`) and **Windows** (`.exe` / `.msi`), plus macOS if desired, instead of requiring source builds (`npm ci && npm run desktop`).
 
-7. **Cheap & fast optional cloud reconstruction server** *(for low-end devices)*
+8. **Cheap & fast optional cloud reconstruction server** *(for low-end devices)*
    - Keep local/offline processing as the default; make any cloud path explicit opt-in with retention/training consent separate from processing consent and immediate clip deletion.
    - Benchmark end-to-end latency (**upload + cold start + decode + inference + C++ solver**, warm & cold) and cost per correct reconstruction—top candidates from the survey:
      - **Modal (L4 / T4)** — best cold-start scale-to-zero starting point
@@ -43,7 +44,7 @@ A living backlog of improvements and ideas suggested by the owner. Items here ar
      - **AWS EC2 `g6.xlarge` / `g4dn.xlarge`** — fastest always-warm option (avoid AWS Lambda Managed Instances for scale-to-zero due to 1–3+ min EC2 cold starts + 9.75% fee)
    - Reduce mobile upload size (trim to solve window / downsample on-device) before comparing providers.
 
-8. **TableHands (hands-on-table camera timer) real-phone verification**
+9. **TableHands (hands-on-table camera timer) real-phone verification**
    - Compare zone-free learned resting-pose `TableHands` on a physical iPhone against the preserved **`1.5.1 (8)` NativeANE** baseline (with TableHands both off and on).
    - Measure timer-event accuracy, `postStopMs`, stage timings, busy drops, and thermal state.
 
