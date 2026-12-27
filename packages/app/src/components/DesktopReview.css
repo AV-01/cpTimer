@@ -1,11 +1,43 @@
-.desktop-review { margin-block: 1rem; }
-.desktop-review h3 { margin: 0 0 .4rem; }
+.desktop-review {
+  margin-block: 1rem;
+  padding: 12px 14px;
+  border: 1px solid var(--border, color-mix(in srgb, currentColor 18%, transparent));
+  border-radius: var(--radius-sm, 10px);
+  background: color-mix(in srgb, currentColor 3%, transparent);
+}
+.desktop-review h3 { margin: 0 0 .45rem; font-size: 1rem; }
 .desktop-review p { margin: .45rem 0; }
-.desktop-review details { border-top: 1px solid color-mix(in srgb, currentColor 19%, transparent); padding: .5rem 0; }
-.desktop-review summary { cursor: pointer; }
-.desktop-review summary strong { float: right; margin-inline-start: .5rem; }
+.desktop-review details { border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent); padding: .55rem 0; }
+.desktop-review summary { cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.desktop-review summary strong { flex: none; margin-inline-start: .5rem; }
 .desktop-review [data-grade="Great"] { color: #50bfe3; }
 .desktop-review [data-grade="Good"] { color: #56bb7c; }
 .desktop-review [data-grade="Inaccuracy"] { color: #cf9c37; }
 .desktop-review [data-grade="Blunder"] { color: #ef777b; }
 .desktop-review code { overflow-wrap: anywhere; }
+.review-chip {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 650;
+  margin-inline-start: .5rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #50bfe3 18%, transparent);
+  color: #50bfe3;
+}
+.review-chip[data-kind="oll-skip"] {
+  background: color-mix(in srgb, #cf9c37 22%, transparent);
+  color: #cf9c37;
+}
+.review-callout {
+  margin: .55rem 0;
+  padding: .5rem .7rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, #50bfe3 35%, transparent);
+  background: color-mix(in srgb, #50bfe3 8%, transparent);
+}
+.review-callout[data-kind="oll-skip"] {
+  border-color: color-mix(in srgb, #cf9c37 45%, transparent);
+  background: color-mix(in srgb, #cf9c37 10%, transparent);
+}
+.review-meta { font-size: 0.9em; color: var(--muted, inherit); }

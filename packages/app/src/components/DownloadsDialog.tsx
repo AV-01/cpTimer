@@ -9,7 +9,8 @@ interface BeforeInstallPromptEvent extends Event {
 
 const REPO_URL = 'https://github.com/AV-01/cpTimer';
 const RELEASES_URL = `${REPO_URL}/releases`;
-const IOS_LATEST_IPA = `${RELEASES_URL}/download/cubevision-ios-v1.6.0-b9/CubeVision-1.6.0-b9-4aeb02b-TableHands.ipa`;
+const IOS_LATEST_IPA = `${RELEASES_URL}/download/cubevision-ios-v1.6.2-b11/CubeVision-1.6.2-b11-930e2e6-TableHands.ipa`;
+const IOS_PREV_IPA = `${RELEASES_URL}/download/cubevision-ios-v1.6.0-b9/CubeVision-1.6.0-b9-4aeb02b-TableHands.ipa`;
 const IOS_BASELINE_IPA = `${RELEASES_URL}/download/cubevision-ios-v1.5.1-b8/CubeVision-1.5.1-b8-803f3f5-NativeANE.ipa`;
 
 const DESKTOP_CMD_UNIX = 'git clone https://github.com/AV-01/cpTimer.git && cd cpTimer && npm ci && npm run desktop';
@@ -79,19 +80,23 @@ export function DownloadsDialog({ open, onClose }: Props) {
           <div className="downloads-actions">
             <a className="downloads-btn primary" href={IOS_LATEST_IPA} target="_blank" rel="noreferrer">
               <Icon name="download" size={16} />
+              <span>1.6.2 (b11) SolveHistory</span>
+            </a>
+            <a className="downloads-btn" href={IOS_PREV_IPA} target="_blank" rel="noreferrer">
+              <Icon name="download" size={16} />
               <span>1.6.0 (b9) TableHands</span>
             </a>
             <a className="downloads-btn" href={IOS_BASELINE_IPA} target="_blank" rel="noreferrer">
               <Icon name="download" size={16} />
-              <span>1.5.1 (b8) NativeANE baseline</span>
+              <span>1.5.1 (b8) NativeANE</span>
             </a>
             <a className="downloads-btn subtle" href={RELEASES_URL} target="_blank" rel="noreferrer">
               All releases
             </a>
           </div>
           <p className="downloads-note">
-            Build <strong>1.6.2 (b11)</strong> with local Solve History (<code>ao5</code>, <code>ao12</code>,{' '}
-            <code>ao100</code>) succeeded in CI (Actions run 52057889107) and is not published to Releases yet.
+            Newer commits on <code>native/cube-vision</code> add the native OLL/PLL trainer, top-view diagrams, and
+            Dark/Light/System appearance (in CI Actions artifacts before the next Release cut).
           </p>
         </section>
 
@@ -101,8 +106,9 @@ export function DownloadsDialog({ open, onClose }: Props) {
             <span className="downloads-badge muted">Build from source</span>
           </div>
           <p>
-            No prebuilt <code>.AppImage</code> or <code>.deb</code> installer is published yet. Run the local Chromium
-            app window with the C++17 CFOP engine using Node.js 22.13+, CMake, a C++17 compiler, and Chromium/Chrome:
+            Run the local Chromium app window with the C++17 CFOP engine using Node.js 22.13+, CMake, a C++17 compiler,
+            and Chromium/Chrome. A portable Linux bundle workflow (<code>desktop-release.yml</code>) is included for
+            Actions builds; no signed installer is published yet.
           </p>
           <div className="downloads-cmd">
             <code>{DESKTOP_CMD_UNIX}</code>
@@ -122,8 +128,9 @@ export function DownloadsDialog({ open, onClose }: Props) {
             <span className="downloads-badge muted">Build from source</span>
           </div>
           <p>
-            No prebuilt <code>.exe</code> or <code>.msi</code> installer is published yet. Run the local desktop window
-            from PowerShell with Node.js 22.13+, CMake, C++17 build tools, and Chrome/Edge/Chromium:
+            Run the local desktop window from PowerShell with Node.js 22.13+, CMake, C++17 build tools, and
+            Chrome/Edge/Chromium. A portable Windows zip workflow (<code>desktop-release.yml</code>) is included for
+            Actions builds; no signed installer is published yet.
           </p>
           <div className="downloads-cmd">
             <code>{DESKTOP_CMD_WIN}</code>

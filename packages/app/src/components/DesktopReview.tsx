@@ -15,12 +15,20 @@ interface Decision {
   gradeBasis: string;
   gradeAlternative?: string;
   choiceLoss?: number;
+  analysis?: { outerHtmCrossMinimum?: number };
   samePair?: { slot: string; played: Counts; alternativeCounts: Counts; alternative: string };
   pairOrder?: {
     playedFirst: string;
     alternativeFirst: string;
     played: { counts: Counts };
     alternative: { counts: Counts; moves: string };
+  };
+  lastSlotSkip?: {
+    result: 'oll-skip' | 'eo-oriented';
+    playedEoDone: boolean;
+    played: Counts;
+    alternative: string;
+    alternativeCounts: Counts;
   };
 }
 type Review = { decisions: Decision[] };
@@ -76,10 +84,32 @@ export function DesktopReview({ record, splits, jump }: {
             <p>Grades use the reconstructed moves. Scores are heuristic points.</p>
             {result.decisions.map(d => (
               <details key={d.start}>
-                <summary><span>{d.phase.toUpperCase()} · Moves {d.start + 1}–{d.end}</span>
+                <summary><span>{d.phase.toUpperCase()} · Moves {d.start + 1}–{d.end}
+                  {d.lastSlotSkip && <em className="review-chip" data-kind={d.lastSlotSkip.result}>
+                    {d.lastSlotSkip.result === 'oll-skip' ? 'OLL skip missed' : 'EO insert'}
+                  </em>}</span>
                   <strong data-grade={d.grade}>{d.grade}</strong></summary>
                 <button type="button" onClick={() => jump(record.moves[d.start]?.startMs ?? 0)}>Jump to decision</button>
                 <p>Played <code>{formatAlg(record.moves.slice(d.start, d.end).map(entry => entry.move))}</code></p>
+                {d.phase === 'cross' && d.analysis?.outerHtmCrossMinimum !== undefined && (
+                  <p className="review-meta">
+                    Cross outer-HTM minimum: <strong>{d.analysis.outerHtmCrossMinimum}</strong> moves
+                    {' '}(played {d.end - d.start} tokens).
+                  </p>
+                )}
+                {d.lastSlotSkip && (
+                  <div className="review-callout" data-kind={d.lastSlotSkip.result}>
+                    <strong>
+                      {d.lastSlotSkip.result === 'oll-skip'
+                        ? 'Missed OLL skip on last slot'
+                        : 'EO-preserving last-slot insert'}
+                    </strong>
+                    <p>
+                      {summary(d.lastSlotSkip.played)} played / {summary(d.lastSlotSkip.alternativeCounts)} alternative<br />
+                      <code>{d.lastSlotSkip.alternative}</code>
+                    </p>
+                  </div>
+                )}
                 {d.gradeAlternative !== undefined && <p>
                   {d.gradeBasis === 'same-state-replacement' ? 'Same-state replacement' : 'Reference through solved'}{' '}
                   <code>{d.gradeAlternative || 'No moves needed'}</code>

@@ -4,6 +4,7 @@ import SwiftUI
 struct SolveHistoryView: View {
     let entries: [SolveHistoryEntry]
     let storageNotice: String?
+    var colorScheme: ColorScheme? = .dark
     var openTrainer: (() -> Void)? = nil
     let openReview: (SolveHistoryEntry) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -76,7 +77,7 @@ struct SolveHistoryView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(colorScheme)
     }
 
     private func metric(_ title: String, _ value: String) -> some View {

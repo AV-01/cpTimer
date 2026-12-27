@@ -3,6 +3,7 @@ import SwiftUI
 struct LastLayerTrainerView: View {
     let solveObservations: [LastLayerObservation]
     @State var state: LastLayerPersistedState
+    var colorScheme: ColorScheme? = .dark
     let onSave: (LastLayerPersistedState) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -49,7 +50,7 @@ struct LastLayerTrainerView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(colorScheme)
     }
 
     private var catalogScreen: some View {
@@ -124,11 +125,14 @@ struct LastLayerTrainerView: View {
             startDrill([row.caseDef])
         } label: {
             HStack(spacing: 12) {
-                Circle()
-                    .fill(statusColor(row.status))
-                    .frame(width: 10, height: 10)
+                LastLayerDiagramView(caseDef: row.caseDef, size: 42)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(row.caseDef.displayName).font(.body.weight(.medium))
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusColor(row.status))
+                            .frame(width: 8, height: 8)
+                        Text(row.caseDef.displayName).font(.body.weight(.medium))
+                    }
                     Text(subtitle(row)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -160,6 +164,8 @@ struct LastLayerTrainerView: View {
             VStack(spacing: 6) {
                 Text(current.group.uppercased())
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                LastLayerDiagramView(caseDef: current, size: 112)
+                    .padding(.vertical, 4)
                 Text(current.displayName).font(.title2.bold())
                 Text("Setup: \(current.setup)")
                     .font(.footnote.monospaced())
@@ -284,5 +290,71 @@ struct LastLayerTrainerView: View {
     private func setStatus(_ status: LastLayerStatus, for caseId: String) {
         state.statuses[caseId] = status
         onSave(state)
+    }
+}
+
+struct LastLayerDiagramView: View {
+    let caseDef: LastLayerCase
+    var size: CGFloat = 44
+
+    var body: some View {
+        let facelets = LastLayerCube.caseFacelets(for: caseDef.alg)
+        let isOll = caseDef.set == .oll
+        let uCenter = facelets[4]
+        let cell = size * 0.22
+        let strip = size * 0.09
+        let gap = max(1, size * 0.025)
+
+        VStack(spacing: gap) {
+            // Back collar (B0, B1, B2 reversed right-to-left looking down at U).
+            HStack(spacing: gap) {
+                Color.clear.frame(width: strip, height: strip)
+                sticker(color(facelets[47], uCenter: uCenter, ollMode: isOll)).frame(width: cell, height: strip)
+                sticker(color(facelets[46], uCenter: uCenter, ollMode: isOll)).frame(width: cell, height: strip)
+                sticker(color(facelets[45], uCenter: uCenter, ollMode: isOll)).frame(width: cell, height: strip)
+                Color.clear.frame(width: strip, height: strip)
+            }
+            ForEach(0..<3, id: \.self) { row in
+                HStack(spacing: gap) {
+                    sticker(color(facelets[36 + row], uCenter: uCenter, ollMode: isOll)).frame(width: strip, height: cell)
+                    ForEach(0..<3, id: \.self) { col in
+                        sticker(color(facelets[row * 3 + col], uCenter: uCenter, ollMode: isOll, topFace: true))
+                            .frame(width: cell, height: cell)
+                    }
+                    sticker(color(facelets[9 + (2 - row)], uCenter: uCenter, ollMode: isOll)).frame(width: strip, height: cell)
+                }
+            }
+            // Front collar (F0, F1, F2 left-to-right).
+            HStack(spacing: gap) {
+                Color.clear.frame(width: strip, height: strip)
+                sticker(color(facelets[18], uCenter: uCenter, ollMode: isOll)).frame(width: cell, height: strip)
+                sticker(color(facelets[19], uCenter: uCenter, ollMode: isOll)).frame(width: cell, height: strip)
+                sticker(color(facelets[20], uCenter: uCenter, ollMode: isOll)).frame(width: cell, height: strip)
+                Color.clear.frame(width: strip, height: strip)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityLabel("\(caseDef.displayName) top diagram")
+    }
+
+    private func sticker(_ fill: Color) -> some View {
+        RoundedRectangle(cornerRadius: max(1.5, size * 0.04))
+            .fill(fill)
+            .overlay(RoundedRectangle(cornerRadius: max(1.5, size * 0.04)).stroke(Color.black.opacity(0.35), lineWidth: 0.6))
+    }
+
+    private func color(_ ch: Character, uCenter: Character, ollMode: Bool, topFace: Bool = false) -> Color {
+        if ollMode {
+            return ch == uCenter ? Color(red: 0.98, green: 0.82, blue: 0.16) : Color.gray.opacity(topFace ? 0.32 : 0.28)
+        }
+        switch ch {
+        case "U": return .white
+        case "D": return Color(red: 0.98, green: 0.82, blue: 0.16)
+        case "F": return Color(red: 0.16, green: 0.72, blue: 0.36)
+        case "B": return Color(red: 0.16, green: 0.45, blue: 0.90)
+        case "R": return Color(red: 0.88, green: 0.22, blue: 0.20)
+        case "L": return Color(red: 0.98, green: 0.50, blue: 0.12)
+        default: return .gray
+        }
     }
 }

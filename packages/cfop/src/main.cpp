@@ -147,6 +147,18 @@ int main(int argc, char** argv) {
           line("alternative", order.alternative);
           std::cout << '}';
         }
+        if (decision.lastSlotSkip) {
+          const auto& skip = *decision.lastSlotSkip;
+          std::cout << ",\"lastSlotSkip\":{\"result\":\"" << skip.result
+                    << "\",\"playedEoDone\":" << (skip.playedEoDone ? "true" : "false")
+                    << ",\"played\":";
+          counts(skip.played);
+          std::cout << ",\"alternative\":\"" << cube::formatAlg(skip.alternative.moves)
+                    << "\",\"finalState\":\"" << cube::faceletsToString(skip.alternative.finalState)
+                    << "\",\"alternativeCounts\":";
+          counts(skip.alternative.counts);
+          std::cout << '}';
+        }
         std::cout << '}';
       }
       std::cout << ']';

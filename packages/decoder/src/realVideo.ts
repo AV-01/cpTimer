@@ -167,6 +167,7 @@ const AUF_CHECK_MS = 300;
 const AUF_MARGIN = 4;
 
 const WIDE_WINDOW_MS = 85;
+const WIDE_POV_GAP_MS = 220;
 const WIDE_FAMILIES: MoveFamily[] = ['u', 'd', 'r', 'l', 'f', 'b'];
 const QUANTITIES = [1, 2, -1] as const;
 const WIDE_BY_EFFECT = new Map(WIDE_FAMILIES.flatMap(family => QUANTITIES.map(amount => {
@@ -174,17 +175,29 @@ const WIDE_BY_EFFECT = new Map(WIDE_FAMILIES.flatMap(family => QUANTITIES.map(am
   return [applyMove(SOLVED_FACELETS, move), move] as const;
 })));
 
+const isSettledFrame = (frame: FrameObservation) => frame.cubeFound && !frame.midTurn &&
+  frame.sides.some(side => side.stickers.some(sticker => sticker.color && sticker.confidence > 0.5));
+
 function observedWideTurn(rotation: Move, face: Move, rotationMs: number, turnMs: number,
-                          observations: readonly FrameObservation[]): Move | undefined {
+                          observations: readonly FrameObservation[], povOnlyGap = false): Move | undefined {
   if (!Number.isFinite(rotationMs) || !Number.isFinite(turnMs) ||
-      turnMs - rotationMs > WIDE_WINDOW_MS || rotationMs > turnMs ||
-      !FACES.includes(face.family as (typeof FACES)[number])) return undefined;
-  const settled = (frame: FrameObservation) => frame.cubeFound && !frame.midTurn &&
-    frame.sides.some(side => side.stickers.some(sticker => sticker.color && sticker.confidence > 0.5));
-  // A clear intermediate frame is evidence for a separate regrip. With no
-  // usable observation of the turn itself, keep the raw notation as well.
-  if (observations.some(frame => frame.tMs > rotationMs && frame.tMs < turnMs && settled(frame)) ||
-      !observations.some(frame => frame.tMs >= turnMs && frame.tMs <= turnMs + WIDE_WINDOW_MS && settled(frame)))
+      rotationMs > turnMs || !FACES.includes(face.family as (typeof FACES)[number])) return undefined;
+  const maxWindow = povOnlyGap ? WIDE_POV_GAP_MS : WIDE_WINDOW_MS;
+  if (turnMs - rotationMs > maxWindow) return undefined;
+  if (povOnlyGap) {
+    // When the grip tracker only has a POV change (no separate regrip timestamp),
+    // require exactly one settled pre-turn anchor inside the POV window (so no
+    // settled intermediate frame separates rotation and turn).
+    const preSettledCount = observations.filter(frame =>
+      frame.tMs >= rotationMs - 20 && frame.tMs < turnMs &&
+      turnMs - frame.tMs <= WIDE_POV_GAP_MS && isSettledFrame(frame)).length;
+    if (preSettledCount !== 1) return undefined;
+  } else if (observations.some(frame => frame.tMs > rotationMs && frame.tMs < turnMs && isSettledFrame(frame))) {
+    // A clear intermediate frame is evidence for a separate regrip.
+    return undefined;
+  }
+  // With no usable settled observation of the turn itself, keep the raw notation as well.
+  if (!observations.some(frame => frame.tMs >= turnMs && frame.tMs <= turnMs + WIDE_WINDOW_MS && isSettledFrame(frame)))
     return undefined;
   return WIDE_BY_EFFECT.get(applyMoves(SOLVED_FACELETS, [rotation, face]));
 }
@@ -210,7 +223,7 @@ export function cameraTimeline(out: DecodeOutput, startMs = 0, grips?: { start: 
       rot = g;
       if (shown && m.shown === undefined && t >= startMs && changes.length === 1 &&
           (measured !== undefined || m.rot === g)) {
-        const wide = observedWideTurn(changes[0]!, shown, t, m.tMs, observations);
+        const wide = observedWideTurn(changes[0]!, shown, measured !== undefined ? t : prevT, m.tMs, observations, measured === undefined);
         if (wide) {
           res.push({ move: wide, tMs: m.tMs, rotation: false });
           prevT = m.tMs;

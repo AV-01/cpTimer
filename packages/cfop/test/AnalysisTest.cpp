@@ -252,6 +252,34 @@ int main() {
     check(limited.stop == cfop::Stop::WorkLimit && limited.work == 1, "work limit");
     options.cancelled = [] { return true; };
     check(cfop::explore(start, options).stop == cfop::Stop::Cancelled, "cancellation");
+
+    // Missed OLL skip on last slot (verified pair-preserving alternative):
+    // Setup = inverse("R U' R'") = "R U R'".
+    // Playing "U' R' F R F'" leaves F2L solved with unoriented edges and unsolved OLL,
+    // while "R U' R'" solves F2L AND hits a direct OLL skip!
+    {
+      cfop::Options skipOptions;
+      skipOptions.crossColor = 3;
+      skipOptions.workLimit = 600000;
+      const auto stateSkip = cube::applyMovesFacelets(cube::solvedFaceletsArray(), parse("R U R'"));
+      const auto missedActual = parse("U' R' F R F' F R' F' R U R U' R'");
+      const auto missedDecisions = cfop::review(stateSkip, missedActual, skipOptions);
+      check(!missedDecisions.empty() && missedDecisions.front().lastSlotSkip.has_value(),
+            "missed OLL skip detected on last slot");
+      const auto& skip = *missedDecisions.front().lastSlotSkip;
+      check(skip.result == "oll-skip" && !skip.playedEoDone,
+            "detected missed OLL skip with playedEoDone == false");
+      const auto replayed = cube::applyMovesFacelets(stateSkip, skip.alternative.moves);
+      cube::CubieState rv{};
+      check(cube::reframeCubie(cfop::validate(replayed), -1, -1, 3, -1, rv) &&
+                cube::f2lDone(rv) && cube::ollDone(rv),
+            "last-slot OLL skip alternative replays to f2lDone && ollDone");
+
+      // When the solver hits the OLL skip, do not report a missed skip warning.
+      const auto hitSkip = cfop::review(stateSkip, parse("R U' R'"), skipOptions);
+      check(!hitSkip.empty() && !hitSkip.front().lastSlotSkip.has_value(),
+            "no missed skip warning when OLL skip was hit");
+    }
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

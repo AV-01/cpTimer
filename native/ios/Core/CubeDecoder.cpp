@@ -1096,7 +1096,8 @@ std::vector<TimelineMove> buildCameraTimeline(const DecodeOutput& out, double st
       const auto& changes = T.rotBetween[rot][g];
       rot = g;
       if (show && !m.hasShown && t >= startMs && changes.size() == 1 && (measured || m.rot == g)) {
-        if (const auto wide = observedWideTurn(changes.front(), shown, t, m.tMs, observations)) {
+        if (const auto wide = observedWideTurn(changes.front(), shown, measured ? t : prevT, m.tMs,
+                                               observations, !measured)) {
           res.push_back({*wide, m.tMs, false});
           prevT = m.tMs;
           continue;
@@ -1322,27 +1323,49 @@ std::vector<FrameObservation> withConfusion(const std::vector<FrameObservation>&
 }  // namespace
 
 std::optional<Move> observedWideTurn(Move rotation, Move face, double rotationMs, double turnMs,
-                                     const std::vector<FrameObservation>& observations) {
+                                     const std::vector<FrameObservation>& observations,
+                                     bool povOnlyGap) {
   constexpr double windowMs = 85.0;
+  constexpr double povGapMs = 220.0;
   if (!isRotation(rotation) || !isOuter(face.family) ||
       !std::isfinite(rotationMs) || !std::isfinite(turnMs) ||
-      turnMs - rotationMs > windowMs || rotationMs > turnMs)
+      rotationMs > turnMs || turnMs - rotationMs > (povOnlyGap ? povGapMs : windowMs))
     return std::nullopt;
 
+  auto isSettled = [](const FrameObservation& frame) {
+    return frame.cubeFound && !frame.midTurn &&
+      std::any_of(frame.sides.begin(), frame.sides.end(), [](const SideReading& side) {
+        return side.present && std::any_of(side.stickers.begin(), side.stickers.end(),
+          [](const StickerReading& sticker) { return sticker.color >= 0 && sticker.confidence > 0.5f; });
+      });
+  };
+
+  bool preSettled = false;
+  double lastPreMs = -1e18;
   bool observed = false;
   for (const auto& frame : observations) {
-    if (!frame.cubeFound || frame.midTurn || frame.tMs < rotationMs || frame.tMs > turnMs + windowMs)
+    if (!isSettled(frame)) continue;
+    if (povOnlyGap && frame.tMs >= rotationMs - 20.0 && frame.tMs < turnMs) {
+      if (turnMs - frame.tMs <= povGapMs) {
+        preSettled = true;
+        lastPreMs = std::max(lastPreMs, frame.tMs);
+      }
       continue;
-    const bool settled = std::any_of(frame.sides.begin(), frame.sides.end(), [](const SideReading& side) {
-      return side.present && std::any_of(side.stickers.begin(), side.stickers.end(),
-        [](const StickerReading& sticker) { return sticker.color >= 0 && sticker.confidence > 0.5f; });
-    });
-    if (!settled) continue;
-    if (frame.tMs > rotationMs && frame.tMs < turnMs) return std::nullopt;
-    if (frame.tMs < turnMs) continue;
-    observed = true;
+    }
+    if (!povOnlyGap && frame.tMs > rotationMs && frame.tMs < turnMs) return std::nullopt;
+    if (frame.tMs >= turnMs && frame.tMs <= turnMs + windowMs) observed = true;
   }
   if (!observed) return std::nullopt;
+  if (povOnlyGap) {
+    if (!preSettled) return std::nullopt;
+    // Wait: a settled frame strictly between rotationMs and turnMs would be separate unless it IS the pre-turn frame.
+    // Check if there are multiple settled frames inside [rotationMs - 20, turnMs) that show an intermediate state.
+    int settledBefore = 0;
+    for (const auto& frame : observations) {
+      if (isSettled(frame) && frame.tMs >= rotationMs - 20.0 && frame.tMs < turnMs) ++settledBefore;
+    }
+    if (settledBefore > 1) return std::nullopt;
+  }
 
   const auto& table = engineTables().moveCubie;
   const auto effect = multiplyCubie(table[moveIndex(rotation)], table[moveIndex(face)]);

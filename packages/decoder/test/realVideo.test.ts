@@ -74,6 +74,27 @@ describe('wide turns in the camera timeline', () => {
       expect(cameraTimeline(out, 0, holds, regrip)).toHaveLength(3);
     });
   }
+
+  it('infers a wide turn from current POV continuity when no separate regrip timestamp exists', () => {
+    const grip = ROTATIONS.findIndex(r => formatAlg(r.moves) === 'x');
+    const out = {
+      moves: [{ move: parseAlg('L')[0]!, tMs: 200, rot: grip }],
+      states: [], solved: false, log: [], score: 0,
+    };
+    const holds = { start: 0, moves: [grip] };
+    // Settled pre-turn frame in previous POV (t=110) and settled post-turn frame (t=200),
+    // with no intermediate frame and no measured regrip timestamp.
+    const wide = cameraTimeline(out, 0, holds, undefined, [frame(110), frame(155, true), frame(200)]);
+    expect(wide).toHaveLength(1);
+    expect(wide[0]).toMatchObject({ move: parseAlg('r')[0], rotation: false, tMs: 200 });
+    // With a settled intermediate frame in the gap, keep the rotation and turn separate.
+    const separated = cameraTimeline(out, 0, holds, undefined, [frame(110), frame(155, false), frame(200)]);
+    expect(separated).toHaveLength(2);
+    expect(formatAlg(separated.map(entry => entry.move))).toBe('x L');
+    // Without a settled pre-turn frame inside the POV window, stay conservative.
+    const missingPre = cameraTimeline(out, 0, holds, undefined, [frame(200)]);
+    expect(missingPre).toHaveLength(2);
+  });
 });
 
 describe('mergeRepeats', () => {

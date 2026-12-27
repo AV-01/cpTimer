@@ -72,6 +72,13 @@ struct PairOrder {
   Line alternative;
 };
 
+struct LastSlotSkip {
+  std::string result;  // "oll-skip" or "eo-oriented"
+  Counts played;
+  bool playedEoDone = false;
+  Line alternative;
+};
+
 struct Decision {
   std::size_t start = 0;
   std::string phase;
@@ -82,6 +89,7 @@ struct Decision {
   Assessment assessment;
   std::optional<SamePair> samePair;
   std::optional<PairOrder> pairOrder;
+  std::optional<LastSlotSkip> lastSlotSkip;
 };
 
 std::string_view gradeName(Grade grade);

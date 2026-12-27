@@ -647,6 +647,76 @@ std::optional<PairOrder> compareOrder(const Decision& decision, Moves played, st
   return std::nullopt;
 }
 
+std::optional<LastSlotSkip> compareLastSlot(const Decision& decision, const Moves& played,
+                                            const FaceletArray& endpoint, const Options& options) {
+  if (decision.phase != "f2l") return std::nullopt;
+  const auto initial = validate(decision.startState);
+  const auto start = crossDown({initial, {}}, options.crossColor);
+  if (!crossDone(recolourCubie(start.state)) || slotCount(slots(start.state)) != 3)
+    return std::nullopt;
+
+  CubieState actualView{};
+  if (!reframeCubie(validate(endpoint), -1, start.state.ct(2), options.crossColor, -1, actualView) ||
+      !crossDone(actualView) || !f2lDone(actualView) || ollDone(actualView))
+    return std::nullopt;
+
+  const bool playedEo = eoDone(actualView);
+  static const std::vector<Action> inserts = [] {
+    static constexpr const char* TRIGGERS[] = {
+      "R U R'", "R U' R'", "R U2 R'",
+      "F' U' F", "F' U F", "F' U2 F",
+      "R' U' R", "R' U R", "R' U2 R",
+      "L' U' L", "L' U L", "L' U2 L",
+      "R' F R F'", "F R' F' R", "L F' L' F", "F' L F L'",
+      "R U' R' U2 R U' R'", "R U2 R' U' R U R'",
+      "R U' R' F R' F' R", "R' F R U R' F' R",
+      "F' U' F U R U' R'", "R U' R' U R U2 R'",
+      "R U2 R2 U' R2 U' R'", "R U' R' U' R U' R'",
+    };
+    std::vector<Action> out;
+    for (const char* trig : TRIGGERS) addSetups(out, trig);
+    return out;
+  }();
+
+  std::optional<Line> bestSkip;
+  std::optional<Line> bestEo;
+  auto consider = [&](const Moves& candidateMoves, const CubieState& afterState) {
+    if (candidateMoves.empty() || candidateMoves == played) return;
+    if (afterState.ct(3) != options.crossColor) return;
+    const auto view = recolourCubie(afterState);
+    if (!crossDone(view) || !f2lDone(view)) return;
+    const bool isSkip = ollDone(view);
+    const bool isEo = !playedEo && eoDone(view);
+    if (!isSkip && !isEo) return;
+
+    Moves fullMoves = start.line.moves;
+    fullMoves.insert(fullMoves.end(), candidateMoves.begin(), candidateMoves.end());
+    Line line;
+    line.moves = std::move(fullMoves);
+    line.counts = count(line.moves);
+    line.finalState = applyMovesFacelets(decision.startState, line.moves);
+
+    // Independent replay verification.
+    CubieState replayView{};
+    if (!reframeCubie(validate(line.finalState), -1, start.state.ct(2), options.crossColor, -1, replayView) ||
+        !crossDone(replayView) || !f2lDone(replayView) ||
+        (isSkip ? !ollDone(replayView) : !eoDone(replayView)))
+      return;
+
+    auto& target = isSkip ? bestSkip : bestEo;
+    if (!target || cheaper(line, *target)) target = std::move(line);
+  };
+
+  for (const auto& candidate : inserts) {
+    const auto after = multiplyCubie(start.state, candidate.effect);
+    consider(candidate.moves, after);
+  }
+  if (!bestSkip && !bestEo) return std::nullopt;
+  const bool pickedSkip = bestSkip.has_value();
+  return LastSlotSkip{pickedSkip ? "oll-skip" : "eo-oriented", count(played), playedEo,
+                      std::move(pickedSkip ? *bestSkip : *bestEo)};
+}
+
 }  // namespace
 
 std::string_view gradeName(Grade grade) {
@@ -799,6 +869,7 @@ std::vector<Decision> review(const cube::FaceletArray& start, const std::vector<
     const auto& endpoint = next ? next->startState : state;
     decision.assessment = assess(decision, played, endpoint, next ? &next->alternatives : nullptr);
     decision.samePair = comparePair(decision, played, endpoint, options);
+    decision.lastSlotSkip = compareLastSlot(decision, played, endpoint, options);
     if (f2lEnd && *f2lEnd > decision.start && !f2lLines[i].empty()) {
       Moves throughF2l(actual.begin() + decision.start, actual.begin() + *f2lEnd);
       decision.pairOrder = compareOrder(decision, std::move(throughF2l), *f2lEnd,

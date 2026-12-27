@@ -61,4 +61,18 @@ final class LastLayerTrainerTests: XCTestCase {
         try store.save(state)
         XCTAssertEqual(try store.load(), state)
     }
+
+    func testAll57OllAnd21PllDiagramsVerifyWithSimulator() {
+        for oll in LastLayerCatalog.cases(in: .oll) {
+            let state = LastLayerCube.caseFacelets(for: oll.alg)
+            let resolved = LastLayerCube.apply(oll.alg, to: state)
+            XCTAssertTrue(LastLayerCube.isSolved(resolved), "OLL failed round-trip: \(oll.id) (\(oll.alg))")
+            XCTAssertTrue(LastLayerCube.isOllSolved(resolved), "OLL did not orient U: \(oll.id)")
+        }
+        for pll in LastLayerCatalog.cases(in: .pll) {
+            let state = LastLayerCube.caseFacelets(for: pll.alg)
+            let resolved = LastLayerCube.apply(pll.alg, to: state)
+            XCTAssertTrue(LastLayerCube.isSolved(resolved), "PLL failed round-trip: \(pll.id) (\(pll.alg))")
+        }
+    }
 }

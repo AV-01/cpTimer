@@ -544,7 +544,16 @@ private final class SolveController: ObservableObject {
 private struct SolveScreen: View {
     @StateObject private var model = SolveController()
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("cubevision.appearance") private var appearance = "dark"
     @State private var armed = false
+
+    private var preferredScheme: ColorScheme? {
+        switch appearance {
+        case "light": .light
+        case "dark": .dark
+        default: nil
+        }
+    }
     @State private var holdStarted: Date?
     @State private var details = false
     @State private var showHistory = false
@@ -571,7 +580,7 @@ private struct SolveScreen: View {
             }
         }
         .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(preferredScheme)
         .task { await model.load() }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
@@ -599,13 +608,16 @@ private struct SolveScreen: View {
         .onChange(of: reviewing) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
         .onChange(of: showHistory) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
         .sheet(isPresented: $showHistory) {
-            SolveHistoryView(entries: model.history, storageNotice: model.historyNotice, openTrainer: { showTrainer = true }) { entry in
+            SolveHistoryView(entries: model.history, storageNotice: model.historyNotice,
+                             colorScheme: preferredScheme,
+                             openTrainer: { showTrainer = true }) { entry in
                 if let review = model.archivedReview(entry.videoName) { historyReview = review }
                 else { historyReviewMissing = true }
             }
             .sheet(isPresented: $showTrainer) {
                 LastLayerTrainerView(solveObservations: model.lastLayerObservations(),
                                      state: model.loadTrainerState(),
+                                     colorScheme: preferredScheme,
                                      onSave: model.saveTrainerState)
             }
             .sheet(item: $historyReview) { solve in
@@ -805,6 +817,12 @@ private struct SolveScreen: View {
         NavigationStack {
             Form {
                 Section("Setup") {
+                    Picker("Appearance", selection: $appearance) {
+                        Text("Dark").tag("dark")
+                        Text("Light").tag("light")
+                        Text("System").tag("system")
+                    }
+                    .pickerStyle(.segmented)
                     Text("v\(Bundle.main.releaseVersionNumber ?? "?") (\(Bundle.main.buildVersionNumber ?? "?")) · \(Bundle.main.sourceCommit ?? "local")")
                     Text("Keep the cube in the lower camera region. Start with the scrambled cube and hold the solved finish visible briefly.")
                     Picker("Top face", selection: $model.top) {

@@ -312,3 +312,162 @@ struct LastLayerTrainerStore {
         try JSONEncoder().encode(state).write(to: index, options: .atomic)
     }
 }
+
+/// Pure Swift 3x3 facelet simulator (URFDLB face order, row-major 0..53) used to
+/// render mathematically exact OLL/PLL top-view diagrams from each algorithm.
+enum LastLayerCube {
+    static let solved: [Character] = Array("UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB")
+
+    private static func cycle(_ s: inout [Character], _ a: Int, _ b: Int, _ c: Int, _ d: Int) {
+        let tmp = s[d]; s[d] = s[c]; s[c] = s[b]; s[b] = s[a]; s[a] = tmp
+    }
+
+    private static func rotateFaceCW(_ s: inout [Character], _ offset: Int) {
+        cycle(&s, offset + 0, offset + 2, offset + 8, offset + 6)
+        cycle(&s, offset + 1, offset + 5, offset + 7, offset + 3)
+    }
+
+    private static func rotateFaceCCW(_ s: inout [Character], _ offset: Int) {
+        rotateFaceCW(&s, offset); rotateFaceCW(&s, offset); rotateFaceCW(&s, offset)
+    }
+
+    private static func turnU(_ s: inout [Character]) {
+        rotateFaceCW(&s, 0)
+        cycle(&s, 18, 36, 45, 9)
+        cycle(&s, 19, 37, 46, 10)
+        cycle(&s, 20, 38, 47, 11)
+    }
+
+    private static func turnD(_ s: inout [Character]) {
+        rotateFaceCW(&s, 27)
+        cycle(&s, 24, 15, 51, 42)
+        cycle(&s, 25, 16, 52, 43)
+        cycle(&s, 26, 17, 53, 44)
+    }
+
+    private static func turnR(_ s: inout [Character]) {
+        rotateFaceCW(&s, 9)
+        cycle(&s, 2, 51, 29, 20)
+        cycle(&s, 5, 48, 32, 23)
+        cycle(&s, 8, 45, 35, 26)
+    }
+
+    private static func turnL(_ s: inout [Character]) {
+        rotateFaceCW(&s, 36)
+        cycle(&s, 0, 18, 27, 53)
+        cycle(&s, 3, 21, 30, 50)
+        cycle(&s, 6, 24, 33, 47)
+    }
+
+    private static func turnF(_ s: inout [Character]) {
+        rotateFaceCW(&s, 18)
+        cycle(&s, 6, 9, 29, 44)
+        cycle(&s, 7, 12, 28, 41)
+        cycle(&s, 8, 15, 27, 38)
+    }
+
+    private static func turnB(_ s: inout [Character]) {
+        rotateFaceCW(&s, 45)
+        cycle(&s, 2, 36, 33, 17)
+        cycle(&s, 1, 39, 34, 14)
+        cycle(&s, 0, 42, 35, 11)
+    }
+
+    private static func turnM(_ s: inout [Character]) {
+        // M follows L direction (front -> down -> back -> up).
+        cycle(&s, 1, 19, 28, 52)
+        cycle(&s, 4, 22, 31, 49)
+        cycle(&s, 7, 25, 34, 46)
+    }
+
+    private static func turnE(_ s: inout [Character]) {
+        // E follows D direction (front -> right -> back -> left).
+        cycle(&s, 21, 12, 48, 39)
+        cycle(&s, 22, 13, 49, 40)
+        cycle(&s, 23, 14, 50, 41)
+    }
+
+    private static func turnS(_ s: inout [Character]) {
+        // S follows F direction (up -> right -> down -> left).
+        cycle(&s, 3, 10, 32, 43)
+        cycle(&s, 4, 13, 31, 40)
+        cycle(&s, 5, 16, 30, 37)
+    }
+
+    private static func applyQuarter(_ s: inout [Character], _ family: String) {
+        switch family {
+        case "U": turnU(&s)
+        case "D": turnD(&s)
+        case "R": turnR(&s)
+        case "L": turnL(&s)
+        case "F": turnF(&s)
+        case "B": turnB(&s)
+        case "M": turnM(&s)
+        case "E": turnE(&s)
+        case "S": turnS(&s)
+        case "r", "Rw":
+            turnR(&s); turnM(&s); turnM(&s); turnM(&s)
+        case "l", "Lw":
+            turnL(&s); turnM(&s)
+        case "u", "Uw":
+            turnU(&s); turnE(&s); turnE(&s); turnE(&s)
+        case "d", "Dw":
+            turnD(&s); turnE(&s)
+        case "f", "Fw":
+            turnF(&s); turnS(&s)
+        case "b", "Bw":
+            turnB(&s); turnS(&s); turnS(&s); turnS(&s)
+        case "x":
+            turnR(&s)
+            turnM(&s); turnM(&s); turnM(&s)
+            turnL(&s); turnL(&s); turnL(&s)
+        case "y":
+            turnU(&s)
+            turnE(&s); turnE(&s); turnE(&s)
+            turnD(&s); turnD(&s); turnD(&s)
+        case "z":
+            turnF(&s)
+            turnS(&s)
+            turnB(&s); turnB(&s); turnB(&s)
+        default: break
+        }
+    }
+
+    static func apply(_ alg: String, to initial: [Character] = solved) -> [Character] {
+        var state = initial
+        for raw in alg.split(whereSeparator: \.isWhitespace) {
+            let token = String(raw)
+            let count: Int
+            let family: String
+            if token.hasSuffix("2") {
+                count = 2; family = String(token.dropLast())
+            } else if token.hasSuffix("'") {
+                count = 3; family = String(token.dropLast())
+            } else {
+                count = 1; family = token
+            }
+            for _ in 0..<count { applyQuarter(&state, family) }
+        }
+        return state
+    }
+
+    /// Returns the facelet state produced by applying inverse(alg) to a solved cube,
+    /// keeping the original D-face yellow/cross orientation (normalised by U center).
+    static func caseFacelets(for alg: String) -> [Character] {
+        let raw = apply(LastLayerCatalog.invertAlg(alg))
+        return raw
+    }
+
+    static func isSolved(_ state: [Character]) -> Bool {
+        for face in 0..<6 {
+            let center = state[face * 9 + 4]
+            for i in 0..<9 where state[face * 9 + i] != center { return false }
+        }
+        return true
+    }
+
+    static func isOllSolved(_ state: [Character]) -> Bool {
+        let top = state[4]
+        return (0..<9).allSatisfy { state[$0] == top }
+    }
+}

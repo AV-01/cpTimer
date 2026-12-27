@@ -28,6 +28,17 @@ export function TrainerView() {
   const cases = useMemo(() => casesOf(set), [set]);
   const weak = useMemo(() => rankWeak(set, stats, sheet), [set, stats, sheet]);
   const weakById = useMemo(() => new Map(weak.map((w) => [w.caseId, w])), [weak]);
+  const slowestRec = useMemo(
+    () =>
+      cases
+        .flatMap((def) => {
+          const st = stats.get(def.id);
+          return st && Number.isFinite(st.recognitionMs) ? [{ def, st }] : [];
+        })
+        .sort((a, b) => b.st.recognitionMs - a.st.recognitionMs)
+        .slice(0, 5),
+    [cases, stats],
+  );
   const groups = useMemo(() => {
     const m = new Map<string, CaseDef[]>();
     for (const c of cases) m.set(c.group, [...(m.get(c.group) ?? []), c]);
@@ -88,7 +99,13 @@ export function TrainerView() {
       {pool ? (
         <DrillPanel
           pool={pool}
-          weight={(c) => 1 + (weakById.get(c.id)?.score ?? 0)}
+          weight={(c) => {
+            const st = stats.get(c.id);
+            const daysSince = st ? Math.min((Date.now() - st.lastAt) / 86_400_000, 14) : 7;
+            const status = sheet.get(c.id)?.status;
+            const statusBoost = status === 'learning' ? 4 : status === 'not-learned' ? 2 : 0;
+            return 1 + (weakById.get(c.id)?.score ?? 0) + statusBoost + daysSince * 0.25;
+          }}
           sheet={sheet}
           mode={mode}
           onMode={setMode}
@@ -151,6 +168,28 @@ export function TrainerView() {
                   );
                 })}
               </ul>
+            )}
+            {slowestRec.length > 0 && (
+              <>
+                <h4 style={{ marginTop: 16 }}>Slowest recognition ({set.toUpperCase()})</h4>
+                <ul>
+                  {slowestRec.map(({ def, st }) => (
+                    <li key={`rec-${def.id}`} className="weak-row">
+                      <button type="button" className="weak-item" onClick={() => setOpen(def)}>
+                        <CaseDiagram def={def} size={42} />
+                        <span>
+                          <strong>{caseTitle(def)}</strong>
+                          <span className="muted">
+                            <span className="weak-part"><b>R</b> {s2(st.recognitionMs)}&nbsp;s</span>
+                            <span className="weak-part"> · <b>E</b> {s2(st.executionMs)}&nbsp;s</span>
+                            <span className="weak-part"> · {st.count}×</span>
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </section>
 

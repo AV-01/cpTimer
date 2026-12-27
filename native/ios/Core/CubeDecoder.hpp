@@ -87,7 +87,8 @@ struct TimelineMove {
 // Converts a simultaneous inferred regrip and outer turn to one wide turn
 // when their exact composition and the intervening observations permit it.
 std::optional<Move> observedWideTurn(Move rotation, Move face, double rotationMs, double turnMs,
-                                     const std::vector<FrameObservation>& observations);
+                                     const std::vector<FrameObservation>& observations,
+                                     bool povOnlyGap = false);
 
 struct FinishEvidenceResult {
   bool confirmed = false;
