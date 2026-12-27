@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Move, MoveAmount, MoveFamily } from '@cube/contracts';
+import type { Move, MoveAmount, MoveFamily, FrameObservation } from '@cube/contracts';
 import { SOLVED_FACELETS } from '@cube/contracts';
-import { applyMoves, ROTATIONS, stripRotations } from '@cube/engine';
+import { applyMoves, formatAlg, parseAlg, ROTATIONS, stripRotations } from '@cube/engine';
 import { CAM } from '../src/decode.js';
 import { cameraTimeline, mergeRepeats, rotationBetween } from '../src/realVideo.js';
 
@@ -39,6 +39,41 @@ describe('camera timeline', () => {
     // Same turns, though back-to-back turns of one layer are merged (R R is R2).
     expect(applyMoves(SOLVED_FACELETS, stripRotations(tl.map((x) => x.move)))).toBe(applyMoves(SOLVED_FACELETS, moves.map((m) => m.move)));
   });
+});
+
+describe('wide turns in the camera timeline', () => {
+  const frame = (tMs: number, midTurn = false): FrameObservation => ({
+    frame: tMs, tMs, cubeFound: true, midTurn,
+    sides: [{ side: 'front', stickers: [{ color: 'G', confidence: 0.99 }] }],
+  });
+
+  for (const [rotation, face, wide] of [
+    ['x', 'L', 'r'], ["x'", 'R', 'l'], ['x2', 'L2', 'r2'],
+    ['y', 'D', 'u'], ["y'", 'U', 'd'], ['z', 'B', 'f'], ["z'", 'F', 'b'],
+  ]) {
+    it(`writes simultaneous ${rotation} ${face} as ${wide} and preserves later notation`, () => {
+      const grip = ROTATIONS.findIndex(r => formatAlg(r.moves) === rotation);
+      expect(grip).toBeGreaterThan(0);
+      const out = {
+        moves: [
+          { move: parseAlg(face!)[0]!, tMs: 200, rot: grip },
+          { move: parseAlg(face!.startsWith('R') || face!.startsWith('L') ? 'U2' : 'R2')[0]!, tMs: 340, rot: grip },
+        ],
+        states: [], solved: false, log: [], score: 0,
+      };
+      const holds = { start: 0, moves: [grip, grip] };
+      const regrip = () => 160;
+      const separated = cameraTimeline(out, 0, holds, regrip, [frame(175), frame(200)]);
+      const together = cameraTimeline(out, 0, holds, regrip, [frame(175, true), frame(200)]);
+      expect(formatAlg(separated.slice(0, 2).map(entry => entry.move))).toBe(`${rotation} ${face}`);
+      expect(together[0]).toMatchObject({ move: parseAlg(wide!)[0], rotation: false, tMs: 200 });
+      expect(together[1]).toEqual(separated[2]);
+      expect(applyMoves(SOLVED_FACELETS, together.map(entry => entry.move)))
+        .toBe(applyMoves(SOLVED_FACELETS, separated.map(entry => entry.move)));
+      expect(cameraTimeline(out, 0, holds, () => 60, [frame(200)])).toHaveLength(3);
+      expect(cameraTimeline(out, 0, holds, regrip)).toHaveLength(3);
+    });
+  }
 });
 
 describe('mergeRepeats', () => {

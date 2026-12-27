@@ -44,6 +44,14 @@ export type ModelDownloadProgress = (fraction: number, attempt: number, source: 
 const MAX_ATTEMPTS = 3;
 const MODEL_CACHE = 'cptimer-verified-models-v1';
 const inFlightModels = new Map<string, Promise<Uint8Array>>();
+let desktopModels: Promise<boolean> | undefined;
+
+async function stockSource(model: StockModel): Promise<StockModel> {
+  if (!import.meta.env.VITE_CPTIMER_DESKTOP || !model.url.startsWith('https://')) return model;
+  desktopModels ??= fetch('/api/desktop/models').then(async response =>
+    response.ok && (await response.json()).local === true).catch(() => false);
+  return await desktopModels ? { ...model, url: `/desktop-models/${model.name}` } : model;
+}
 
 function cacheRequest(sha256: string): Request | null {
   if (typeof caches === 'undefined' || typeof location === 'undefined') return null;
@@ -101,7 +109,7 @@ export async function downloadVerifiedModel(
     return data;
   }
 
-  const download = downloadFromUpstream(model, onProgress);
+  const download = stockSource(model).then(source => downloadFromUpstream(source, onProgress));
   inFlightModels.set(cacheKey, download);
   try {
     const data = await download;

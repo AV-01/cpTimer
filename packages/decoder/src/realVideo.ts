@@ -7,8 +7,8 @@
  * (per viewing angle: steep faces misread more), turn every reading into a distribution over true colours,
  * and decode again with those. Lighting and camera vary per video; this learns them from the video itself.
  */
-import { FACES, type ColorLabel, type FrameObservation, type Move } from '@cube/contracts';
-import { applyMove, isRotation, multiply, parseAlg, ROTATIONS, statesEqual } from '@cube/engine';
+import { FACES, SOLVED_FACELETS, type ColorLabel, type FrameObservation, type Move, type MoveFamily } from '@cube/contracts';
+import { applyMove, applyMoves, isRotation, multiply, parseAlg, ROTATIONS, statesEqual } from '@cube/engine';
 import { f2lDoneIndex, fitLastLayer } from './lastLayerFit.js';
 import { CAM, cameraMove, decodeObservations, type DecodeOptions, type DecodeOutput } from './decode.js';
 
@@ -166,7 +166,30 @@ export function aufLeftAtStop(out: DecodeOutput, stopMs: number, observations: F
 const AUF_CHECK_MS = 300;
 const AUF_MARGIN = 4;
 
-export function cameraTimeline(out: DecodeOutput, startMs = 0, grips?: { start: number; moves: number[] }, regripAt?: (lo: number, hi: number, from: number, to: number) => number | undefined): { move: Move; tMs: number; rotation: boolean }[] {
+const WIDE_WINDOW_MS = 85;
+const WIDE_FAMILIES: MoveFamily[] = ['u', 'd', 'r', 'l', 'f', 'b'];
+const QUANTITIES = [1, 2, -1] as const;
+const WIDE_BY_EFFECT = new Map(WIDE_FAMILIES.flatMap(family => QUANTITIES.map(amount => {
+  const move = { family, amount };
+  return [applyMove(SOLVED_FACELETS, move), move] as const;
+})));
+
+function observedWideTurn(rotation: Move, face: Move, rotationMs: number, turnMs: number,
+                          observations: readonly FrameObservation[]): Move | undefined {
+  if (!Number.isFinite(rotationMs) || !Number.isFinite(turnMs) ||
+      turnMs - rotationMs > WIDE_WINDOW_MS || rotationMs > turnMs ||
+      !FACES.includes(face.family as (typeof FACES)[number])) return undefined;
+  const settled = (frame: FrameObservation) => frame.cubeFound && !frame.midTurn &&
+    frame.sides.some(side => side.stickers.some(sticker => sticker.color && sticker.confidence > 0.5));
+  // A clear intermediate frame is evidence for a separate regrip. With no
+  // usable observation of the turn itself, keep the raw notation as well.
+  if (observations.some(frame => frame.tMs > rotationMs && frame.tMs < turnMs && settled(frame)) ||
+      !observations.some(frame => frame.tMs >= turnMs && frame.tMs <= turnMs + WIDE_WINDOW_MS && settled(frame)))
+    return undefined;
+  return WIDE_BY_EFFECT.get(applyMoves(SOLVED_FACELETS, [rotation, face]));
+}
+
+export function cameraTimeline(out: DecodeOutput, startMs = 0, grips?: { start: number; moves: number[] }, regripAt?: (lo: number, hi: number, from: number, to: number) => number | undefined, observations: readonly FrameObservation[] = []): { move: Move; tMs: number; rotation: boolean }[] {
   const res: { move: Move; tMs: number; rotation: boolean }[] = [];
   if (!out.moves.length) return res;
   const ll = out.lastLayer;
@@ -178,10 +201,23 @@ export function cameraTimeline(out: DecodeOutput, startMs = 0, grips?: { start: 
   let lastLayerEmitted = false;
   out.moves.forEach((m, i) => {
     const g = gripAt(i);
+    const fitted = ll && i >= ll.from;
+    const shown = !fitted && m.shown !== null ? m.shown ?? cameraMove(m.move, g) : undefined;
     if (g !== rot) {
-      const t = regripAt?.(prevT, m.tMs, rot, g) ?? Math.max(prevT, m.tMs - 120);
-      for (const r of rotationBetween(rot, g)) res.push({ move: r, tMs: t, rotation: true });
+      const measured = regripAt?.(prevT, m.tMs, rot, g);
+      const t = measured ?? Math.max(prevT, m.tMs - 120);
+      const changes = rotationBetween(rot, g);
       rot = g;
+      if (shown && m.shown === undefined && t >= startMs && changes.length === 1 &&
+          (measured !== undefined || m.rot === g)) {
+        const wide = observedWideTurn(changes[0]!, shown, t, m.tMs, observations);
+        if (wide) {
+          res.push({ move: wide, tMs: m.tMs, rotation: false });
+          prevT = m.tMs;
+          return;
+        }
+      }
+      for (const r of changes) res.push({ move: r, tMs: t, rotation: true });
     }
     if (ll && i >= ll.from) {
       if (!lastLayerEmitted) {
@@ -191,7 +227,7 @@ export function cameraTimeline(out: DecodeOutput, startMs = 0, grips?: { start: 
       prevT = m.tMs;
       return;
     }
-    if (m.shown !== null) res.push({ move: m.shown ?? cameraMove(m.move, g), tMs: m.tMs, rotation: false });
+    if (shown) res.push({ move: shown, tMs: m.tMs, rotation: isRotation(shown) });
     prevT = m.tMs;
   });
   if (ll && !lastLayerEmitted) ll.shown.forEach((move, j) => res.push({ move, tMs: ll.shownTimes[j]!, rotation: isRotation(move) }));

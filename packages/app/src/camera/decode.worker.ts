@@ -79,7 +79,7 @@ export function decodeVideoRequest({ observations, scramble, startMs, stopMs, ow
     const moves = cameraTimeline(out, startMs, grips, (lo, hi, from, to) => {
       const t = regripTime(track, lo - startMs, hi - startMs, gripPose(from), gripPose(to));
       return t === undefined ? undefined : startMs + t;
-    });
+    }, searchFrames);
     const beforeFinish = out.moves.filter((m) => m.tMs < stopMs - 300).length;
     const finish = classifyFinish(observations, stopMs, out.states.slice(beforeFinish));
     const replaySolved = replayMovesSolve(scramble, moves.map((m) => m.move));

@@ -61,6 +61,8 @@ import { TrainerView } from './trainer/TrainerView.js';
 import { InsightsView } from './insights/InsightsView.js';
 import { CameraPanel } from './camera/CameraPanel.js';
 import { cameraCalibrationFor, effectiveCameraId, withCameraCalibration } from './camera/camera-identity.js';
+import { desktopBuild } from './components/DesktopReview.js';
+import { DownloadsDialog } from './components/DownloadsDialog.js';
 import { recordingAction } from './camera/recording.js';
 import { useCamera, useSolveRecorder } from './camera/useCamera.js';
 import { useScrambleCheck } from './camera/useScrambleCheck.js';
@@ -241,7 +243,14 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
   const sound = useCallback((e: SoundEvent) => playSound(sounds, e), [sounds]);
 
   const [openId, setOpenId] = useSolveRoute();
+  const [desktopPendingReview, setDesktopPendingReview] = useState<string | null>(null);
+  useEffect(() => {
+    if (!desktopPendingReview || !solves.some(solve => solve.id === desktopPendingReview)) return;
+    setDesktopPendingReview(null);
+    setOpenId(desktopPendingReview);
+  }, [desktopPendingReview, solves, setOpenId]);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [povScramble, setPovScramble] = useState<string | null>(null);
   const calibratingPov = povScramble !== null;
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -259,7 +268,7 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
   }, [view]);
   // Editing blocks the timer and the shortcuts exactly as a dialog does.
   const [configuring, setConfiguring] = useState<ConfigurablePanel | null>(null);
-  const modalOpen = configuring !== null || openId !== null || settingsTab !== null || calibratingPov || paletteOpen || layoutEditing || applying !== null || savingTheme;
+  const modalOpen = configuring !== null || openId !== null || settingsTab !== null || downloadsOpen || calibratingPov || paletteOpen || layoutEditing || applying !== null || savingTheme;
 
   const wallpaper = useMemo(() => normaliseWallpaper(settings.wallpaper), [settings.wallpaper]);
   const features = settings.features;
@@ -329,6 +338,7 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
         povTransform: activePovCalibration?.transform ?? null,
         ...(finished.inspectionMs !== null && { inspectionMs: Math.round(finished.inspectionMs) }),
       }, true);
+      if (desktopBuild && event === '333' && camera.stream) setDesktopPendingReview(id);
       void recorder.finish(id, finished).then((saved) => {
         if (!reconstructOn) return;
         if (!saved) videoRecon.report(id, 'the solve was not filmed (no recording was running)');
@@ -337,7 +347,7 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
         else videoRecon.enqueue(id, scramble);
       });
     },
-    [addSolve, queue.scramble, recorder, reconstructOn, videoRecon, camera.stream, activePovCalibration],
+    [addSolve, queue.scramble, recorder, reconstructOn, videoRecon, camera.stream, event, activePovCalibration],
   );
 
   const setPenalty = useCallback(
@@ -875,6 +885,7 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
       { id: 'chart', section: 'View', title: 'Toggle trend chart', run: toggle('chart') },
       { id: 'cube', section: 'Session', title: 'Choose cube', shortcut: 'U', run: openCubePicker },
       ...configureCommands,
+      { id: 'downloads', section: 'View', title: 'Apps & downloads', run: () => setDownloadsOpen(true) },
       { id: 'settings', section: 'View', title: 'Settings', shortcut: 'Mod+,', run: () => setSettingsTab('timer') },
       { id: 'appearance', section: 'View', title: 'Themes and fonts', run: () => setSettingsTab('appearance') },
       { id: 'wallpaper', section: 'View', title: 'Wallpaper settings', run: () => setSettingsTab('appearance') },
@@ -957,6 +968,7 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
         scrambleType={view === 'timer' ? scrambleTypePicker : undefined}
         pickers={view === 'timer'}
         onPalette={() => setPaletteOpen(true)}
+        onDownloads={() => setDownloadsOpen(true)}
         onSettings={() => setSettingsTab('timer')}
         onAppearance={() => setSettingsTab('appearance')}
         homeHref={pathFor('timer')}
@@ -1165,6 +1177,7 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
         onNext={openSolve >= 0 && openSolve < solves.length - 1 ? () => setOpenSolve(openSolve + 1) : null}
         stepAverages={sessionSteps}
       />
+      <DownloadsDialog open={downloadsOpen} onClose={() => setDownloadsOpen(false)} />
       <AskProvider value={ask}>
       <SettingsDialog
         event={event}

@@ -11,6 +11,7 @@ import { stateAt } from '../cube3d/state.js';
 import { Icon } from './Modal.js';
 import { fitLabel } from './timeline-labels.js';
 import { pairColourTags } from './pair-colours.js';
+import { DesktopReview, desktopBuild } from './DesktopReview.js';
 import './SolveAnalysis.css';
 
 interface Props {
@@ -372,6 +373,8 @@ export function SolveAnalysis({ solve, averages, appearance, video }: Props) {
       )}
 
       {analysis.insights.length === 0 && <p className="muted sa-none">Nothing stands out in this solve. Keep going.</p>}
+      {desktopBuild && <DesktopReview record={record} splits={analysis.splits}
+        jump={(time) => { setPlaying(false); setPicked(null); seek(time); }} />}
       <p className="muted coach-source">
         Moves from {SOURCE_LABEL[solve.reconstruction.source]}. Step detection assumes CFOP.
       </p>

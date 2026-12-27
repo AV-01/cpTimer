@@ -1,0 +1,11 @@
+.desktop-review { margin-block: 1rem; }
+.desktop-review h3 { margin: 0 0 .4rem; }
+.desktop-review p { margin: .45rem 0; }
+.desktop-review details { border-top: 1px solid color-mix(in srgb, currentColor 19%, transparent); padding: .5rem 0; }
+.desktop-review summary { cursor: pointer; }
+.desktop-review summary strong { float: right; margin-inline-start: .5rem; }
+.desktop-review [data-grade="Great"] { color: #50bfe3; }
+.desktop-review [data-grade="Good"] { color: #56bb7c; }
+.desktop-review [data-grade="Inaccuracy"] { color: #cf9c37; }
+.desktop-review [data-grade="Blunder"] { color: #ef777b; }
+.desktop-review code { overflow-wrap: anywhere; }
