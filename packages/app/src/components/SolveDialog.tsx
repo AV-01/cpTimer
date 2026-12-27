@@ -52,6 +52,8 @@ interface Props {
   /** What reconstruction is doing for this solve right now, if anything. */
   reconstructNote?: string | null;
   reconstructBusy?: boolean;
+  /** Optional Modal cloud GPU endpoint for CFOP decision review. */
+  cloudVision?: { endpoint: string; token?: string } | null;
 }
 
 const PENALTIES: readonly Penalty[] = ['OK', '+2', 'DNF'];
@@ -425,7 +427,7 @@ export function SolveDialog(props: Props) {
                   if (run) startReconstruction();
                 }} />
             ) : reconstructed ? (
-              <SolveAnalysis key={solve.id} solve={reconstructed} averages={stepAverages} appearance={cube} video={video} />
+              <SolveAnalysis key={solve.id} solve={reconstructed} averages={stepAverages} appearance={cube} video={video} cloudVision={props.cloudVision} />
             ) : (
               solve.scramble && (
                 <div className="solve-preview">

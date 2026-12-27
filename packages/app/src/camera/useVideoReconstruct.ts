@@ -5,9 +5,11 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FrameObservation, TimedMove } from '@cube/contracts';
+import { parseAlg } from '@cube/engine';
 import type { Penalty } from '@cube/timer';
 import { db, loadSettings } from '../data/db.js';
 import type { OrientationColour } from '../data/settings.js';
+import { activeCloudConfig, normaliseCloudPenalty, reconstructOnCloud } from './cloud-client.js';
 import type { DecodeReply, DecodeRequest } from './decode.worker.js';
 import { FINISH_GRACE_MS, finishPenaltyPatch } from './finish-penalty.js';
 import { cameraBoxTrack } from '../share/follow.js';
@@ -16,13 +18,15 @@ import { summarizeObservations, writeVisionJournal, type ReconstructionDiagnosti
 /** Colour to the fixed face it is the centre of (U white, F green, R red, D yellow, L orange, B blue). */
 const FACE_OF: Record<OrientationColour, string> = { white: 'U', yellow: 'D', green: 'F', blue: 'B', red: 'R', orange: 'L' };
 
+export type ReconstructBackend = 'webgpu' | 'wasm' | 'cloud';
+
 export type ReconstructStatus =
   | { stage: 'idle' }
-  | { stage: 'reading'; solveId: string; fraction: number; queued: number; backend?: 'webgpu' | 'wasm'; backendError?: string }
+  | { stage: 'reading'; solveId: string; fraction: number; queued: number; backend?: ReconstructBackend; backendError?: string }
   | { stage: 'downloading'; solveId: string; modelName: string; fraction: number; attempt: number; queued: number }
   | { stage: 'loading-models'; solveId: string; modelName: string; fraction: number; queued: number }
-  | { stage: 'decoding'; solveId: string; queued: number; backend?: 'webgpu' | 'wasm'; backendError?: string; thorough?: boolean }
-  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; durationMs?: number; readMs?: number; decodeMs?: number; backend?: 'webgpu' | 'wasm'; backendError?: string }
+  | { stage: 'decoding'; solveId: string; queued: number; backend?: ReconstructBackend; backendError?: string; thorough?: boolean }
+  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; durationMs?: number; readMs?: number; decodeMs?: number; backend?: ReconstructBackend; backendError?: string }
   | { stage: 'failed'; solveId: string; reason: string; durationMs?: number; readMs?: number; decodeMs?: number; diagnosticsSaved?: boolean };
 
 interface Job { solveId: string; scramble: string }
@@ -82,7 +86,7 @@ export function useVideoReconstruct(): VideoReconstruct {
       persist();
       const queued = queue.current.length;
       const startedAt = performance.now();
-      let backend: 'webgpu' | 'wasm' | undefined;
+      let backend: ReconstructBackend | undefined;
       let backendError: string | undefined;
       let readMs: number | undefined;
       let decodeMs: number | undefined;
@@ -91,6 +95,66 @@ export function useVideoReconstruct(): VideoReconstruct {
         const video = await db.videos.get(job.solveId);
         if (!video) throw new Error('no video saved for this solve');
         const { startMs, stopMs } = video.markers;
+        const loadedSettings = await loadSettings();
+        const cloud = activeCloudConfig(loadedSettings.cloudVision);
+        if (cloud) {
+          backend = 'cloud';
+          setStatus({ stage: 'reading', solveId: job.solveId, fraction: 0.25, queued, backend: 'cloud' });
+          const orient = loadedSettings.solvingOrientation;
+          const topFace = orient ? FACE_OF[orient.top] : 'D';
+          const frontFace = orient ? FACE_OF[orient.front] : 'B';
+          const cloudRes = await reconstructOnCloud({
+            endpoint: cloud.endpoint,
+            token: cloud.token,
+            video: video.blob,
+            scramble: job.scramble,
+            startMs,
+            stopMs,
+            topFace,
+            frontFace,
+          });
+          readMs = cloudRes.timings ? Math.round(cloudRes.timings.decodeMs + cloudRes.timings.inferenceMs) : undefined;
+          decodeMs = cloudRes.timings ? Math.round(cloudRes.timings.solveMs) : undefined;
+          if (!cloudRes.ok || !cloudRes.solved || !cloudRes.report) {
+            throw new Error(cloudRes.reason || 'Cloud GPU could not reconstruct a solved cube.');
+          }
+          const moves: TimedMove[] = cloudRes.report.moves.flatMap((entry) => {
+            const parsed = parseAlg(entry.move)[0];
+            if (!parsed) return [];
+            const isRot = ['x', 'y', 'z'].includes(parsed.family);
+            const relStart = Math.round(entry.startMs - startMs);
+            const relEnd = Math.round(entry.endMs - startMs);
+            if (isRot) {
+              const t = entry.startMs < startMs ? -1 : Math.max(0, relStart);
+              return [{ move: parsed, startMs: t, endMs: t, confidence: 0.9 }];
+            }
+            const end = Math.max(0, relEnd);
+            return [{ move: parsed, startMs: Math.max(0, Math.min(end, relStart >= 0 ? relStart : end - TURN_MS)), endMs: end, confidence: 0.9 }];
+          });
+          const rawPenalty = normaliseCloudPenalty(cloudRes.report.penalty);
+          const finishPenalty = await db.transaction('rw', db.solves, async () => {
+            const row = await db.solves.get(job.solveId);
+            if (!row) return null;
+            const patch = finishPenaltyPatch(row, rawPenalty);
+            await db.solves.update(job.solveId, { reconstruction: { source: 'video', moves }, ...patch });
+            return patch.videoPenalty?.applied ?? null;
+          });
+          const durationMs = Math.round(performance.now() - startedAt);
+          setStatus({
+            stage: 'done',
+            solveId: job.solveId,
+            moves: moves.length,
+            solved: true,
+            finishPenalty,
+            durationMs,
+            ...(readMs !== undefined ? { readMs } : {}),
+            ...(decodeMs !== undefined ? { decodeMs } : {}),
+            backend: 'cloud',
+          });
+          current.current = null;
+          persist();
+          continue;
+        }
         setStatus({ stage: 'reading', solveId: job.solveId, fraction: 0, queued });
         writeVisionJournal({ stage: 'start', solveId: job.solveId });
         const { observeBrowserVideo } = await import('./browser-model-observe.js');
@@ -219,7 +283,8 @@ export function useVideoReconstruct(): VideoReconstruct {
   return { status, queued, enqueue, report };
 }
 
-const backendTag = (s: { backend?: 'webgpu' | 'wasm'; backendError?: string }, verbose = false) => {
+const backendTag = (s: { backend?: ReconstructBackend; backendError?: string }, verbose = false) => {
+  if (s.backend === 'cloud') return ' (Cloud GPU)';
   if (s.backend === 'webgpu') return ' (WebGPU)';
   if (s.backend === 'wasm') return s.backendError && verbose ? ` (CPU WASM — WebGPU failed: ${s.backendError})` : ' (CPU WASM)';
   return '';

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { SolveRecord } from '@cube/contracts';
 import { formatAlg } from '@cube/engine';
 import type { Step } from '@cube/coach';
+import { analyzeCfopOnCloud } from '../camera/cloud-client.js';
 import './DesktopReview.css';
 
 export const desktopBuild = import.meta.env.VITE_CPTIMER_DESKTOP === '1';
@@ -35,10 +36,11 @@ type Review = { decisions: Decision[] };
 const summary = ({ turns, rotations, heuristic }: Counts) =>
   `${turns} turns · ${rotations} rotations · ${heuristic} points`;
 
-export function DesktopReview({ record, splits, jump }: {
+export function DesktopReview({ record, splits, jump, cloudVision }: {
   record: SolveRecord;
   splits: readonly Step[];
   jump: (ms: number) => void;
+  cloudVision?: { endpoint: string; token?: string } | null;
 }) {
   const [result, setResult] = useState<Review | null>(null);
   const [error, setError] = useState('');
@@ -48,6 +50,8 @@ export function DesktopReview({ record, splits, jump }: {
   const twoLook = splits.some(step => step.step === 'eoll' || step.step === 'cpll');
   const { startState, solved } = record;
   const moves = formatAlg(record.moves.map(entry => entry.move));
+  const cloudEndpoint = cloudVision?.endpoint;
+  const cloudToken = cloudVision?.token;
 
   useEffect(() => {
     if (!solved) return;
@@ -57,21 +61,37 @@ export function DesktopReview({ record, splits, jump }: {
     // Defer dispatch so React's development effect replay cannot send a duplicate request.
     const timer = setTimeout(async () => {
       try {
-        const response = await fetch('/api/desktop/cfop', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ state: startState, moves, cross, twoLook }),
-          signal: abort.signal,
-        });
-        const reply = await response.json();
-        if (!response.ok || !Array.isArray(reply.decisions)) throw new Error(reply.error ?? 'Review is unavailable.');
-        if (!abort.signal.aborted) setResult(reply);
+        let reply: { decisions?: Decision[]; error?: string };
+        if (desktopBuild) {
+          const response = await fetch('/api/desktop/cfop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ state: startState, moves, cross, twoLook }),
+            signal: abort.signal,
+          });
+          reply = await response.json();
+          if (!response.ok || !Array.isArray(reply.decisions)) throw new Error(reply.error ?? 'Review is unavailable.');
+        } else if (cloudEndpoint) {
+          reply = (await analyzeCfopOnCloud({
+            endpoint: cloudEndpoint,
+            token: cloudToken,
+            state: startState,
+            moves,
+            cross,
+            twoLook,
+            signal: abort.signal,
+          })) as { decisions?: Decision[]; error?: string };
+          if (!Array.isArray(reply.decisions)) throw new Error(reply.error ?? 'Cloud review is unavailable.');
+        } else {
+          return;
+        }
+        if (!abort.signal.aborted) setResult(reply as Review);
       } catch (cause) {
         if (!abort.signal.aborted) setError(cause instanceof Error ? cause.message : 'Review is unavailable.');
       }
     }, 0);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [startState, moves, cross, twoLook, solved, attempt]);
+  }, [startState, moves, cross, twoLook, solved, attempt, cloudEndpoint, cloudToken]);
 
   if (!solved) return null;
   return (

@@ -60,7 +60,7 @@ export interface ReconstructionJournalEntry {
   fraction?: number;
   source?: 'network' | 'cache';
   attempt?: number;
-  backend?: 'webgpu' | 'wasm';
+  backend?: 'webgpu' | 'wasm' | 'cloud';
   webgpuError?: string;
   moves?: number;
   reason?: string;

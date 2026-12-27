@@ -20,6 +20,13 @@ export type RunningDisplay = 'full' | 'tenths' | 'seconds' | 'label' | 'hidden';
 export type PreviewMode = '3D' | '2D';
 export type InputMode = 'timer' | 'typing' | 'virtual' | 'smartcube';
 
+/** Opt-in remote Modal GPU endpoint running vision + CFOP analysis only. */
+export interface CloudVisionSettings {
+  enabled: boolean;
+  endpoint: string;
+  token?: string;
+}
+
 export interface Settings {
   /** Remembered video export options; normalised independently of the appearance. */
   videoExport?: VideoExportOptions;
@@ -47,6 +54,8 @@ export interface Settings {
   scrambleCheck?: boolean;
   /** Reconstruct filmed 3×3 solves (every move) after they finish with browser-side WebGPU vision. */
   videoReconstruct?: boolean;
+  /** Optional opt-in cloud GPU (Modal) endpoint for vision + CFOP analysis on slow WebGPU devices. */
+  cloudVision?: CloudVisionSettings;
   /**
    * How the solver holds the cube to start (colour on top, colour in front), for reconstructions; default
    * yellow up, blue toward the solver. This is a fallback when no per-solve Cuber POV has been set.
@@ -116,6 +125,14 @@ export const withDefaults = (stored: Partial<Settings> | undefined): Settings =>
   cube: normaliseCube(stored?.cube),
   videoExport: normaliseVideoExport(stored?.videoExport),
   wallpaper: normaliseWallpaper(stored?.wallpaper),
+  ...(stored?.cloudVision && typeof stored.cloudVision === 'object' && {
+    cloudVision: {
+      enabled: stored.cloudVision.enabled === true,
+      endpoint: typeof stored.cloudVision.endpoint === 'string' ? stored.cloudVision.endpoint.trim() : '',
+      ...(typeof stored.cloudVision.token === 'string' && stored.cloudVision.token.trim()
+        ? { token: stored.cloudVision.token.trim() } : {}),
+    },
+  }),
   installedThemes: normaliseInstalled(stored?.installedThemes),
   sounds: normaliseSounds(stored?.sounds),
   dayNight: normaliseDayNight(stored?.dayNight),

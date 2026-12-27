@@ -22,6 +22,8 @@ interface Props {
   appearance?: CubeAppearance;
   /** The solve's recording: primary view and replay clock. */
   video?: VideoRow;
+  /** Optional Modal cloud GPU endpoint for CFOP decision review on web. */
+  cloudVision?: { endpoint: string; token?: string } | null;
 }
 
 const sec = (ms: number) => (ms / 1000).toFixed(2);
@@ -52,7 +54,7 @@ const PAUSE = 'M7 5v14M17 5v14';
 const RESTART = 'M4 4v6h6M4.6 14a8 8 0 1 0 1.6-8.4L4 10';
 
 /** Replay, step splits, TPS and the coach's notes for a solve with moves. */
-export function SolveAnalysis({ solve, averages, appearance, video }: Props) {
+export function SolveAnalysis({ solve, averages, appearance, video, cloudVision }: Props) {
   const record = useMemo(() => toSolveRecord(solve), [solve]);
   const analysis = useMemo(() => analyse(record), [record]);
   const pairTags = useMemo(() => pairColourTags(record, analysis.splits), [record, analysis.splits]);
@@ -373,7 +375,8 @@ export function SolveAnalysis({ solve, averages, appearance, video }: Props) {
       )}
 
       {analysis.insights.length === 0 && <p className="muted sa-none">Nothing stands out in this solve. Keep going.</p>}
-      {desktopBuild && <DesktopReview record={record} splits={analysis.splits}
+      {(desktopBuild || cloudVision) && <DesktopReview record={record} splits={analysis.splits}
+        cloudVision={cloudVision}
         jump={(time) => { setPlaying(false); setPicked(null); seek(time); }} />}
       <p className="muted coach-source">
         Moves from {SOURCE_LABEL[solve.reconstruction.source]}. Step detection assumes CFOP.

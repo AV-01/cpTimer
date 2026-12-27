@@ -62,6 +62,7 @@ import { InsightsView } from './insights/InsightsView.js';
 import { CameraPanel } from './camera/CameraPanel.js';
 import { cameraCalibrationFor, effectiveCameraId, withCameraCalibration } from './camera/camera-identity.js';
 import { desktopBuild } from './components/DesktopReview.js';
+import { activeCloudConfig } from './camera/cloud-client.js';
 import { DownloadsDialog } from './components/DownloadsDialog.js';
 import { recordingAction } from './camera/recording.js';
 import { useCamera, useSolveRecorder } from './camera/useCamera.js';
@@ -1178,6 +1179,7 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
         onPrevious={openSolve > 0 ? () => setOpenSolve(openSolve - 1) : null}
         onNext={openSolve >= 0 && openSolve < solves.length - 1 ? () => setOpenSolve(openSolve + 1) : null}
         stepAverages={sessionSteps}
+        cloudVision={activeCloudConfig(settings.cloudVision)}
       />
       <DownloadsDialog open={downloadsOpen} onClose={() => setDownloadsOpen(false)} />
       <AskProvider value={ask}>

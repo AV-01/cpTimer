@@ -18,6 +18,7 @@ import { CubeAppearanceEditor } from './CubeAppearanceEditor.js';
 import { WallpaperEditor } from './WallpaperEditor.js';
 import { normaliseWallpaper } from '../wallpaper/model.js';
 import { diagnoseWebGpu } from '../camera/webgpu-diagnostics.js';
+import { checkCloudHealth } from '../camera/cloud-client.js';
 import { downloadVisionJournal } from '../camera/reconstruction-journal.js';
 import { CubesPanel } from './CubesPanel.js';
 import { LubesPanel } from './LubesPanel.js';
@@ -72,7 +73,7 @@ const TAB_DEFAULTS: Partial<Record<SettingsTab, ReadonlyArray<keyof Settings>>> 
   sounds: ['sounds'],
   cube: ['cube', 'preview'],
   panels: ['panelOptions'],
-  vision: ['scrambleCheck', 'videoReconstruct', 'solvingOrientation', 'wideMoves'],
+  vision: ['scrambleCheck', 'videoReconstruct', 'solvingOrientation', 'wideMoves', 'cloudVision'],
   plugins: ['features'],
 };
 
@@ -102,6 +103,8 @@ export function SettingsDialog({ open, tab, onTab, onClose, settings, onChange, 
   const [exported, setExported] = useState<string | null>(null);
   const [gpuReport, setGpuReport] = useState<string | null>(null);
   const [gpuChecking, setGpuChecking] = useState(false);
+  const [cloudChecking, setCloudChecking] = useState(false);
+  const [cloudReport, setCloudReport] = useState<string | null>(null);
   useEffect(() => {
     if (!exported) return;
     const t = setTimeout(() => setExported(null), 2500);
@@ -514,6 +517,80 @@ export function SettingsDialog({ open, tab, onTab, onClose, settings, onChange, 
                   onChange={(v) => onChange({ wideMoves: v })}
                 />
               </Row>
+              <Row
+                label="Cloud GPU (Modal)"
+                hint="Explicit opt-in: sends solve clips to your Modal endpoint for NVIDIA T4 vision + CFOP analysis instead of slow browser WebGPU. Clips are deleted immediately after processing. Off by default (local only)."
+              >
+                <Toggle
+                  label="Use cloud GPU (Modal)"
+                  checked={settings.cloudVision?.enabled === true}
+                  onChange={(enabled) =>
+                    onChange({
+                      cloudVision: {
+                        endpoint: settings.cloudVision?.endpoint ?? '',
+                        ...(settings.cloudVision?.token ? { token: settings.cloudVision.token } : {}),
+                        enabled,
+                      },
+                    })
+                  }
+                />
+              </Row>
+              <Row label="Modal endpoint URL" hint="Paste the URL printed by `modal deploy cloud/modal_app.py`.">
+                <input
+                  type="url"
+                  className="text-input"
+                  placeholder="https://your-user--cptimer-vision-api-api.modal.run"
+                  aria-label="Modal endpoint URL"
+                  value={settings.cloudVision?.endpoint ?? ''}
+                  onChange={(e) =>
+                    onChange({
+                      cloudVision: {
+                        enabled: settings.cloudVision?.enabled === true,
+                        endpoint: e.target.value,
+                        ...(settings.cloudVision?.token ? { token: settings.cloudVision.token } : {}),
+                      },
+                    })
+                  }
+                />
+              </Row>
+              <Row label="API token (optional)" hint="Required only if you configured CPTIMER_API_TOKEN as a Modal secret.">
+                <input
+                  type="password"
+                  className="text-input"
+                  placeholder="Bearer token"
+                  aria-label="Cloud API token"
+                  value={settings.cloudVision?.token ?? ''}
+                  onChange={(e) =>
+                    onChange({
+                      cloudVision: {
+                        enabled: settings.cloudVision?.enabled === true,
+                        endpoint: settings.cloudVision?.endpoint ?? '',
+                        ...(e.target.value ? { token: e.target.value } : {}),
+                      },
+                    })
+                  }
+                />
+              </Row>
+              <Row label="Test cloud endpoint" hint="Checks GET /health on your configured Modal endpoint.">
+                <button
+                  type="button"
+                  disabled={cloudChecking || !(settings.cloudVision?.endpoint?.trim())}
+                  onClick={async () => {
+                    setCloudChecking(true);
+                    setCloudReport(null);
+                    const result = await checkCloudHealth(settings.cloudVision?.endpoint ?? '', settings.cloudVision?.token);
+                    setCloudReport(
+                      result.ok
+                        ? `Connected · GPU: ${result.gpu ?? 'unknown'}${result.authRequired ? ' · Auth enabled' : ''}`
+                        : `Connection failed: ${result.error ?? 'Unknown error'}`,
+                    );
+                    setCloudChecking(false);
+                  }}
+                >
+                  {cloudChecking ? 'Testing…' : 'Test connection'}
+                </button>
+              </Row>
+              {cloudReport && <pre className="webgpu-diagnostics" role="status">{cloudReport}</pre>}
             </>
           )}
 
