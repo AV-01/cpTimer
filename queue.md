@@ -18,6 +18,8 @@ A living backlog of improvements and ideas suggested by the owner. Items here ar
 
 3. **Stockfish-style 3×3 CFOP analysis engine**
    - Continue deepening cross, F2L, same-pair, pair-order, OLL, PLL, and AUF evaluation against the solver's actual choices.
+   - **Missed OLL-skip & last-slot (VLS / EO) blunder detection:** inspired by r/Cubers feedback (*"tells you exactly when you blundered and missed the OLL skip"*, Valk Last Slot / Last Pair → OLL, and highlighting more efficient cross solutions). When inserting the last F2L pair, check if a practical alternative insert (e.g., sledgehammer/EO-preserving or VLS/WV-style trigger) would have forced an **OLL skip** or better last-layer orientation.
+   - **Slow OLL/PLL recognition callouts + cross efficiency:** surface which OLL/PLL cases cost the most recognition time alongside shorter/cleaner cross alternatives. *(Note: `acubemy.com` offers smart-cube analytics for this—our edge is bringing it to regular non-smart cubes via camera reconstruction.)*
    - Settle scoring/objective decisions clearly separating exact counts, heuristic rankings, and estimated human execution cost.
    - Keep the evaluator independent of vision (`packages/cfop`).
 
