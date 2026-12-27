@@ -9,8 +9,8 @@ import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-RELEASE_VERSION = '1.6.1'
-RELEASE_BUILD = '10'
+RELEASE_VERSION = '1.6.2'
+RELEASE_BUILD = '11'
 BUNDLE_IDENTIFIER = 'com.cptimer.cubevision.v150'
 
 

@@ -17,7 +17,8 @@ struct CubeVisionApp: App {
     }
 }
 
-private struct SavedSolve: Codable {
+private struct SavedSolve: Codable, Identifiable {
+    var id: String { videoName }
     let scramble: String
     let videoName: String
     let report: SolveReport
@@ -55,6 +56,9 @@ private final class SolveController: ObservableObject {
     @Published var fullError: String?
     @Published var saved: SavedSolve?
     @Published var capture: SavedCapture?
+    @Published private(set) var history: [SolveHistoryEntry] = []
+    @Published private(set) var historyNotice: String?
+    private var historyLoaded = false
     @Published private(set) var lens: SolveCamera.Lens = .front
     @Published var showingResult = false { didSet { refreshHandInput() } }
     private var reconstructionCancelled = false
@@ -203,6 +207,7 @@ private final class SolveController: ObservableObject {
         stage = .loading
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            loadHistory()
             scramble = try await pipeline.newScramble()
             scrambleFacelets = try await pipeline.scramblePreview(scramble)
             let currentLens = lens
@@ -281,6 +286,9 @@ private final class SolveController: ObservableObject {
             capture?.videoStartMs = clip.videoStartMs
             capture?.capture = clip.diagnostics
             capture?.saveVideoMs = (ProcessInfo.processInfo.systemUptime - processingStarted) * 1_000
+            if !interrupted, let capture {
+                saveTime(capture)
+            }
             progress = .checkingCapture
             try await persistCapture()
             guard !interrupted, !reconstructionCancelled else {
@@ -342,9 +350,11 @@ private final class SolveController: ObservableObject {
             }
             progress = .savingResult
             let savingStarted = ProcessInfo.processInfo.systemUptime
-            let result = SavedSolve(scramble: captured.scramble, videoName: captured.videoName, report: report)
-            try JSONEncoder().encode(result).write(to: folder.appendingPathComponent("latest.json"), options: .atomic)
+            let result = SavedSolve(scramble: captured.scramble, videoName: captured.videoName, report: report,
+                                    suspectMove: saved?.videoName == captured.videoName ? saved?.suspectMove : nil)
+            try writeReview(result, asLatest: true)
             saved = result
+            saveTime(captured, report: report)
             capture?.saveResultMs = (ProcessInfo.processInfo.systemUptime - savingStarted) * 1_000
             capture?.error = nil
             try await persistCapture()
@@ -367,15 +377,96 @@ private final class SolveController: ObservableObject {
     }
 
     func saveSuspectMove(_ move: Int?, videoName: String) throws {
-        guard var solve = saved, solve.videoName == videoName else {
+        guard var solve = saved?.videoName == videoName ? saved : archivedReview(videoName) else {
             throw CocoaError(.fileNoSuchFile)
         }
-        if let move, (move <= 0 || move > solve.report.moves.count) {
+        if let move, move <= 0 || move > solve.report.moves.count {
             throw CocoaError(.fileWriteUnknown)
         }
         solve.suspectMove = move
-        try JSONEncoder().encode(solve).write(to: folder.appendingPathComponent("latest.json"), options: .atomic)
-        saved = solve
+        let isLatest = saved?.videoName == videoName
+        try writeReview(solve, asLatest: isLatest)
+        if isLatest { saved = solve }
+    }
+
+    private var historyStore: SolveHistoryStore { SolveHistoryStore(folder: folder) }
+    private var reviewsFolder: URL { folder.appendingPathComponent("Reviews", isDirectory: true) }
+
+    private func reviewURL(_ videoName: String) -> URL? {
+        guard let id = UUID(uuidString: (videoName as NSString).deletingPathExtension),
+              (videoName as NSString).pathExtension == "mov" else { return nil }
+        return reviewsFolder.appendingPathComponent(id.uuidString + ".json")
+    }
+
+    func archivedReview(_ videoName: String) -> SavedSolve? {
+        if saved?.videoName == videoName { return saved }
+        guard let url = reviewURL(videoName), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(SavedSolve.self, from: data)
+    }
+
+    private func writeReview(_ review: SavedSolve, asLatest: Bool) throws {
+        guard let url = reviewURL(review.videoName) else { throw CocoaError(.fileWriteInvalidFileName) }
+        try FileManager.default.createDirectory(at: reviewsFolder, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(review)
+        try data.write(to: url, options: .atomic)
+        if asLatest { try data.write(to: folder.appendingPathComponent("latest.json"), options: .atomic) }
+    }
+
+    private func loadHistory() {
+        guard !historyLoaded else { return }
+        do {
+            if let stored = try historyStore.load() {
+                history = stored
+            } else {
+                let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                var recovered: [String: SolveHistoryEntry] = [:]
+                for url in files where url.pathExtension == "json" &&
+                    UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {
+                    guard let data = try? Data(contentsOf: url),
+                          let prior = try? JSONDecoder().decode(SavedCapture.self, from: data),
+                          let entry = historyEntry(prior) else { continue }
+                    recovered[entry.id] = entry
+                }
+                if let capture, let entry = historyEntry(capture) { recovered[entry.id] = entry }
+                if let saved, saved.report.totalMs.isFinite, saved.report.totalMs > 0 {
+                    let existing = recovered[saved.videoName]
+                    let legacyURL = folder.appendingPathComponent("latest.json")
+                    let date = existing?.date ?? (try? legacyURL.resourceValues(forKeys: [.contentModificationDate]).contentModificationDate) ?? Date()
+                    try writeReview(saved, asLatest: false)
+                    recovered[saved.videoName] = SolveHistoryEntry(videoName: saved.videoName,
+                        scramble: saved.scramble, date: date, timeMs: saved.report.totalMs,
+                        penalty: SolveHistoryEntry.Penalty(rawValue: saved.report.penalty ?? "") ?? .ok,
+                        hasReview: true)
+                }
+                try historyStore.save(Array(recovered.values))
+                history = try historyStore.load() ?? []
+            }
+            historyLoaded = true
+            historyNotice = nil
+        } catch {
+            historyNotice = "Solve history couldn’t be opened."
+        }
+    }
+
+    private func historyEntry(_ capture: SavedCapture) -> SolveHistoryEntry? {
+        guard let time = capture.stopMs, time.isFinite, time > 0, reviewURL(capture.videoName) != nil,
+              capture.error?.hasPrefix("Capture was interrupted") != true else { return nil }
+        return SolveHistoryEntry(videoName: capture.videoName, scramble: capture.scramble,
+                                 date: capture.createdAt, timeMs: time)
+    }
+
+    private func saveTime(_ capture: SavedCapture, report: SolveReport? = nil) {
+        guard historyLoaded, var entry = historyEntry(capture) else { return }
+        if let report {
+            entry.hasReview = true
+            entry.penalty = SolveHistoryEntry.Penalty(rawValue: report.penalty ?? "") ?? .ok
+        }
+        do {
+            history = try historyStore.upsert(entry, in: history)
+            historyNotice = nil
+        } catch {
+            historyNotice = "The latest time couldn’t be added to solve history."
+        }
     }
 
     private func persistCapture() async throws {
@@ -433,12 +524,15 @@ private struct SolveScreen: View {
     @State private var armed = false
     @State private var holdStarted: Date?
     @State private var details = false
+    @State private var showHistory = false
+    @State private var historyReview: SavedSolve?
+    @State private var historyReviewMissing = false
     @State private var reconstruction = false
     @State private var reviewing = false
     @State private var reviewURL: URL?
 
     private var handSurfaceAvailable: Bool {
-        scenePhase == .active && !details && !reconstruction && !reviewing
+        scenePhase == .active && !details && !reconstruction && !reviewing && !showHistory
     }
 
     private let colors = [("U", "White"), ("D", "Yellow"), ("F", "Green"), ("B", "Blue"), ("R", "Red"), ("L", "Orange")]
@@ -479,6 +573,22 @@ private struct SolveScreen: View {
         .onChange(of: details) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
         .onChange(of: reconstruction) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
         .onChange(of: reviewing) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
+        .onChange(of: showHistory) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
+        .sheet(isPresented: $showHistory) {
+            SolveHistoryView(entries: model.history, storageNotice: model.historyNotice) { entry in
+                if let review = model.archivedReview(entry.videoName) { historyReview = review }
+                else { historyReviewMissing = true }
+            }
+            .sheet(item: $historyReview) { solve in
+                ReconstructionView(report: solve.report, suspectMove: solve.suspectMove) { move in
+                    try model.saveSuspectMove(move, videoName: solve.videoName)
+                    historyReview?.suspectMove = move
+                }
+            }
+            .alert("Review unavailable", isPresented: $historyReviewMissing) {
+                Button("OK", role: .cancel) {}
+            }
+        }
         .sheet(isPresented: $details) { detailsScreen }
         .sheet(isPresented: $reconstruction) {
             if let solve = model.saved {
@@ -535,6 +645,9 @@ private struct SolveScreen: View {
                                 .font(.system(size: 9, design: .monospaced))
                         }
                         Spacer()
+                        Button { showHistory = true } label: { Image(systemName: "chart.bar.xaxis").font(.title2) }
+                            .accessibilityLabel("Solve history")
+                            .disabled(model.stage != .ready && model.stage != .failed)
                         Button { Task { await model.flipCamera() } } label: { Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title2) }
                             .disabled(model.stage != .ready)
                     }.padding()
@@ -583,6 +696,18 @@ private struct SolveScreen: View {
                 Spacer(minLength: 60)
                 Text(String(format: "%.2f", model.solveClockMs / 1000))
                     .font(.system(size: 72, weight: .bold, design: .rounded).monospacedDigit())
+                if let videoName = model.capture?.videoName,
+                   let result = model.history.last(where: { $0.videoName == videoName }),
+                   result.penalty != .ok {
+                    Text(result.penalty == .dnf ? "DNF" : "\(formatSolveTime(result.effectiveMs)) with +2")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+                }
+                if !model.history.isEmpty {
+                    resultAverages
+                }
+                if let historyNotice = model.historyNotice {
+                    Text(historyNotice).font(.caption).foregroundStyle(.orange)
+                }
                 if model.stage == .finishing {
                     ReconstructionStatus(progress: model.progress, started: model.processingStarted)
                     Button("Cancel reconstruction") { model.cancelReconstruction() }.buttonStyle(.bordered)
@@ -600,6 +725,28 @@ private struct SolveScreen: View {
                 Button("Details & recovery") { details = true }
             }.padding()
         }
+    }
+
+    private var resultAverages: some View {
+        let stats = SolveHistoryStats(model.history)
+        return Button {
+            showHistory = true
+        } label: {
+            HStack {
+                ForEach([("ao5", stats.ao5), ("ao12", stats.ao12), ("ao100", stats.ao100)], id: \.0) { stat in
+                    VStack(spacing: 4) {
+                        Text(stat.0).font(.caption).foregroundStyle(.secondary)
+                        Text(formatSolveTime(stat.1)).font(.headline.monospacedDigit())
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens solve history")
     }
 
     private func phases(_ report: SolveReport, suspectMove: Int?) -> some View {

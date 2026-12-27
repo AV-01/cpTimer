@@ -181,10 +181,16 @@ camera throughput or thermal behavior.
   Cancellation, colored CFOP/coach, timestamped cube replay, playback controls
   and TPS graph remain available; sharing clips/diagnostics is explicit.
 
+- **Solve history:** the iPhone app stores finished times locally, including
+  times whose reconstruction fails or is cancelled. The chart button opens
+  recent results, best single, mean, ao5, ao12, and ao100. Saved reviews can
+  be reopened from their history rows. Existing capture times are imported
+  where their capture metadata is still available.
+
 The `Native iPhone device build` workflow compiles/tests the same source on a
-hosted Mac, then packages `CubeVision-1.6.1-b10-<commit>-TableHands.ipa`.
-Its `CubeVision-v1.6.1-b10-TableHands` artifact is unsigned for iloader. The
-packager checks embedded version **1.6.1**, build **10**, the retained bundle ID,
+hosted Mac, then packages `CubeVision-1.6.2-b11-<commit>-TableHands.ipa`.
+Its `CubeVision-v1.6.2-b11-TableHands` artifact is unsigned for iloader. The
+packager checks embedded version **1.6.2**, build **11**, the retained bundle ID,
 arm64 iPhone executable and compiled model, and refuses to overwrite an IPA.
 SwiftPM runs scoped flow, `TableHandsTests` and `SolveTimingTests` checks; iOS
 Simulator covers native-core/replay, Apple raw-output parity and the hands-free

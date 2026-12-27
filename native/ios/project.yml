@@ -9,8 +9,8 @@ settings:
     CLANG_ENABLE_OBJC_ARC: YES
     DEVELOPMENT_TEAM: ''
     CODE_SIGNING_ALLOWED: NO
-    MARKETING_VERSION: '1.6.1'
-    CURRENT_PROJECT_VERSION: 10
+    MARKETING_VERSION: '1.6.2'
+    CURRENT_PROJECT_VERSION: 11
     CUBE_VISION_COMMIT: local
 targets:
   CubeVision:
@@ -39,7 +39,7 @@ targets:
     info:
       path: Generated/Info.plist
       properties:
-        CFBundleDisplayName: CubeVision 1.6.1
+        CFBundleDisplayName: CubeVision 1.6.2
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CubeVisionCommit: $(CUBE_VISION_COMMIT)
