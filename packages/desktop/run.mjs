@@ -22,7 +22,12 @@ const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
 function run(bin, argv, extraEnv = {}) {
   return new Promise((yes, no) => {
-    const child = spawn(bin, argv, { cwd: root, stdio: 'inherit', env: { ...process.env, ...extraEnv } });
+    const child = spawn(bin, argv, {
+      cwd: root,
+      stdio: 'inherit',
+      shell: process.platform === 'win32' && bin.endsWith('.cmd'),
+      env: { ...process.env, ...extraEnv },
+    });
     child.once('error', no);
     child.once('exit', (code) => code === 0 ? yes() : no(new Error(`${bin} exited with ${code}`)));
   });
