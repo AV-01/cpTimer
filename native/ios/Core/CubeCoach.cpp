@@ -1,4 +1,5 @@
 #include "CubeCoach.hpp"
+#include "../../../packages/cfop/src/Analysis.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -192,7 +193,7 @@ std::string jsonEscape(const std::string& s) {
 }  // namespace
 
 CoreReportData summarizeSolve(const std::string& scramble, double totalMs,
-                              const ReconstructionResult& result) {
+                              const ReconstructionResult& result, const std::atomic<bool>* cancel) {
   CoreReportData out{};
   if (!result.ok || result.moves.empty()) return out;
   std::vector<Move> scrambleMoves;
@@ -415,6 +416,60 @@ CoreReportData summarizeSolve(const std::string& scramble, double totalMs,
   if (findings.size() > 5) findings.resize(5);
   for (const auto& f : findings) out.tips.push_back({f.shortTxt, f.msg});
 
+  if (result.reason == "verified" && result.finish.confirmed && !splits.empty() &&
+      isCrossStep(splits.front().step) && splits.front().caseName.size() == 1) {
+    cfop::Options options;
+    options.crossColor = faceIndex(splits.front().caseName[0]);
+    options.cancelled = [cancel] { return cancel && cancel->load(std::memory_order_relaxed); };
+    if (std::any_of(splits.begin(), splits.end(), [](const ExtendedStep& step) {
+          return step.step == "eoll" || step.step == "cpll";
+        })) options.repertoire = cfop::Repertoire::TwoLook;
+    if (options.crossColor >= 0) {
+      std::vector<Move> played;
+      played.reserve(timed.size());
+      for (const auto& move : timed) played.push_back(move.move);
+      const auto decisions = cfop::review(startState, played, options);
+      if (!options.cancelled()) {
+        for (const auto& decision : decisions) {
+          if (decision.start == decision.end) continue;
+          const auto& mark = decision.assessment;
+          ReportDecision row{decision.start, decision.end, decision.phase,
+                             std::string(cfop::gradeName(mark.grade)), std::string(mark.reason),
+                             mark.loss, {}, {}, std::nullopt, std::nullopt};
+          const auto replay = [&](const std::vector<Move>& line, std::vector<std::string>& moves,
+                                  std::vector<std::string>& states) {
+            auto state = decision.startState;
+            states.push_back(faceletsToString(state));
+            for (const auto move : line) {
+              moves.push_back(formatMove(move));
+              state = applyMoveFacelets(state, move);
+              states.push_back(faceletsToString(state));
+            }
+          };
+          if (mark.loss) replay(mark.alternative, row.alternativeMoves, row.alternativeStates);
+          if (decision.samePair) {
+            const auto& pair = *decision.samePair;
+            row.samePair = ReportSamePair{pair.slot, pair.solvedSlots, pair.played.turns,
+                pair.played.rotations, pair.alternative.counts.turns,
+                pair.alternative.counts.rotations, {}, {}};
+            replay(pair.alternative.moves, row.samePair->moves, row.samePair->states);
+          }
+          if (decision.pairOrder) {
+            const auto& order = *decision.pairOrder;
+            const auto summarize = [](const std::string& first, const cfop::Line& line) {
+              const auto& c = line.counts;
+              return ReportOrderLine{first, c.turns, c.rotations, c.heuristic()};
+            };
+            row.pairOrder = ReportPairOrder{order.end, summarize(order.playedFirst, order.played),
+                summarize(order.alternativeFirst, order.alternative), {}, {}};
+            replay(order.alternative.moves, row.pairOrder->moves, row.pairOrder->states);
+          }
+          out.decisions.push_back(std::move(row));
+        }
+      }
+    }
+  }
+
   // Group moves into phases
   std::vector<std::vector<std::string>> groups(splits.size());
   size_t phaseIdx = 0;
@@ -478,6 +533,60 @@ std::string coreReportToJson(const CoreReportData& r) {
     if (i > 0) os << ',';
     os << "{\"title\":\"" << jsonEscape(r.tips[i].title)
        << "\",\"detail\":\"" << jsonEscape(r.tips[i].detail) << "\"}";
+  }
+  const auto strings = [&](const std::vector<std::string>& values) {
+    os << '[';
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (i) os << ',';
+      os << '"' << jsonEscape(values[i]) << '"';
+    }
+    os << ']';
+  };
+  os << "],\"decisions\":[";
+  for (std::size_t i = 0; i < r.decisions.size(); ++i) {
+    const auto& d = r.decisions[i];
+    if (i) os << ',';
+    os << "{\"start\":" << d.start << ",\"end\":" << d.end
+       << ",\"phase\":\"" << jsonEscape(d.phase)
+       << "\",\"grade\":\"" << jsonEscape(d.grade)
+       << "\",\"basis\":\"" << jsonEscape(d.basis) << '"';
+    if (d.loss) os << ",\"loss\":" << *d.loss;
+    os << ",\"alternativeMoves\":";
+    strings(d.alternativeMoves);
+    os << ",\"alternativeStates\":";
+    strings(d.alternativeStates);
+    if (d.samePair) {
+      const auto& pair = *d.samePair;
+      os << ",\"samePair\":{\"slot\":\"" << jsonEscape(pair.slot)
+         << "\",\"playedTurns\":" << pair.playedTurns
+         << ",\"playedRotations\":" << pair.playedRotations
+         << ",\"alternativeTurns\":" << pair.alternativeTurns
+         << ",\"alternativeRotations\":" << pair.alternativeRotations
+         << ",\"solvedSlots\":";
+      strings(pair.solvedSlots);
+      os << ",\"moves\":";
+      strings(pair.moves);
+      os << ",\"states\":";
+      strings(pair.states);
+      os << '}';
+    }
+    if (d.pairOrder) {
+      const auto& order = *d.pairOrder;
+      os << ",\"pairOrder\":{\"end\":" << order.end;
+      const auto summary = [&](const char* name, const ReportOrderLine& line) {
+        os << ",\"" << name << "\":{\"first\":\"" << jsonEscape(line.first)
+           << "\",\"turns\":" << line.turns << ",\"rotations\":" << line.rotations
+           << ",\"score\":" << line.score << '}';
+      };
+      summary("played", order.played);
+      summary("alternative", order.alternative);
+      os << ",\"moves\":";
+      strings(order.moves);
+      os << ",\"states\":";
+      strings(order.states);
+      os << '}';
+    }
+    os << '}';
   }
   os << "],\"totalMs\":" << r.totalMs;
   if (!r.penalty.empty()) os << ",\"penalty\":\"" << jsonEscape(r.penalty) << '"';

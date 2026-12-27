@@ -1,7 +1,7 @@
 import XCTest
 
 final class TableHandsUITests: XCTestCase {
-    func testHandsFreeToggleKeepsManualModeAndExposesZoneControls() {
+    func testHandsFreeToggleWorksWithoutZoneControls() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-tableHands.enabled", "NO"]
@@ -31,10 +31,8 @@ final class TableHandsUITests: XCTestCase {
         expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
         waitForExpectations(timeout: 5)
         XCTAssertEqual(toggle.value as? String, "1")
-        // Form lazily creates rows below the viewport.
-        for _ in 0..<4 where !app.sliders["timer.zoneWidth"].exists { app.swipeUp() }
-        XCTAssertTrue(app.sliders["timer.zoneHeight"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.sliders["timer.zoneWidth"].exists)
+        XCTAssertFalse(app.sliders["timer.zoneHeight"].exists)
+        XCTAssertFalse(app.sliders["timer.zoneWidth"].exists)
         let enabled = XCTAttachment(screenshot: app.screenshot())
         enabled.name = "TableHands-enabled-settings"
         enabled.lifetime = .keepAlways

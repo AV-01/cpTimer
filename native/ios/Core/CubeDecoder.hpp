@@ -4,6 +4,7 @@
 #include "CubeVisionFit.hpp"
 
 #include <atomic>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,6 +83,11 @@ struct TimelineMove {
   double tMs = 0;
   bool rotation = false;
 };
+
+// Converts a simultaneous inferred regrip and outer turn to one wide turn
+// when their exact composition and the intervening observations permit it.
+std::optional<Move> observedWideTurn(Move rotation, Move face, double rotationMs, double turnMs,
+                                     const std::vector<FrameObservation>& observations);
 
 struct FinishEvidenceResult {
   bool confirmed = false;

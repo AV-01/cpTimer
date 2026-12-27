@@ -1066,7 +1066,8 @@ std::vector<TimelineMove> mergeRepeats(const std::vector<TimelineMove>& timeline
 
 std::vector<TimelineMove> buildCameraTimeline(const DecodeOutput& out, double startMs,
                                               const std::pair<int, std::vector<int>>& grips,
-                                              const std::vector<PoseSample>& track) {
+                                              const std::vector<PoseSample>& track,
+                                              const std::vector<FrameObservation>& observations) {
   std::vector<TimelineMove> res;
   if (out.moves.empty()) return res;
   const auto& T = engineTables();
@@ -1083,15 +1084,25 @@ std::vector<TimelineMove> buildCameraTimeline(const DecodeOutput& out, double st
   for (int i = 0; i < static_cast<int>(out.moves.size()); ++i) {
     const auto& m = out.moves[i];
     int g = gripAt(i);
+    const bool fitted = out.hasLastLayer && i >= out.lastLayer.from;
+    const bool show = !fitted && !m.hideShown;
+    const auto shown = show ? (m.hasShown ? m.shown : cameraMove(m.move, g)) : Move{};
     if (g != rot) {
       double t = std::max(prevT, m.tMs - 120.0);
       double regT = 0;
-      if (!track.empty() && regripTime(track, prevT - startMs, m.tMs - startMs,
-                                       GT.grips[rot], GT.grips[g], regT)) {
-        t = startMs + regT;
-      }
-      for (const auto& r : T.rotBetween[rot][g]) res.push_back({r, t, true});
+      const bool measured = !track.empty() && regripTime(track, prevT - startMs, m.tMs - startMs,
+                                                         GT.grips[rot], GT.grips[g], regT);
+      if (measured) t = startMs + regT;
+      const auto& changes = T.rotBetween[rot][g];
       rot = g;
+      if (show && !m.hasShown && t >= startMs && changes.size() == 1 && (measured || m.rot == g)) {
+        if (const auto wide = observedWideTurn(changes.front(), shown, t, m.tMs, observations)) {
+          res.push_back({*wide, m.tMs, false});
+          prevT = m.tMs;
+          continue;
+        }
+      }
+      for (const auto& r : changes) res.push_back({r, t, true});
     }
     if (out.hasLastLayer && i >= out.lastLayer.from) {
       if (!lastLayerEmitted) {
@@ -1104,10 +1115,7 @@ std::vector<TimelineMove> buildCameraTimeline(const DecodeOutput& out, double st
       prevT = m.tMs;
       continue;
     }
-    if (!m.hideShown) {
-      Move shown = m.hasShown ? m.shown : cameraMove(m.move, g);
-      res.push_back({shown, m.tMs, false});
-    }
+    if (show) res.push_back({shown, m.tMs, isRotation(shown)});
     prevT = m.tMs;
   }
   if (out.hasLastLayer && !lastLayerEmitted) {
@@ -1312,6 +1320,40 @@ std::vector<FrameObservation> withConfusion(const std::vector<FrameObservation>&
 }
 
 }  // namespace
+
+std::optional<Move> observedWideTurn(Move rotation, Move face, double rotationMs, double turnMs,
+                                     const std::vector<FrameObservation>& observations) {
+  constexpr double windowMs = 85.0;
+  if (!isRotation(rotation) || !isOuter(face.family) ||
+      !std::isfinite(rotationMs) || !std::isfinite(turnMs) ||
+      turnMs - rotationMs > windowMs || rotationMs > turnMs)
+    return std::nullopt;
+
+  bool observed = false;
+  for (const auto& frame : observations) {
+    if (!frame.cubeFound || frame.midTurn || frame.tMs < rotationMs || frame.tMs > turnMs + windowMs)
+      continue;
+    const bool settled = std::any_of(frame.sides.begin(), frame.sides.end(), [](const SideReading& side) {
+      return side.present && std::any_of(side.stickers.begin(), side.stickers.end(),
+        [](const StickerReading& sticker) { return sticker.color >= 0 && sticker.confidence > 0.5f; });
+    });
+    if (!settled) continue;
+    if (frame.tMs > rotationMs && frame.tMs < turnMs) return std::nullopt;
+    if (frame.tMs < turnMs) continue;
+    observed = true;
+  }
+  if (!observed) return std::nullopt;
+
+  const auto& table = engineTables().moveCubie;
+  const auto effect = multiplyCubie(table[moveIndex(rotation)], table[moveIndex(face)]);
+  for (int family = static_cast<int>(MoveFamily::u); family <= static_cast<int>(MoveFamily::b); ++family) {
+    for (int8_t amount : {1, 2, -1}) {
+      const Move wide{static_cast<MoveFamily>(family), amount};
+      if (table[moveIndex(wide)] == effect) return wide;
+    }
+  }
+  return std::nullopt;
+}
 
 // ------------------------------------------------------------------ public orientation track & decoder
 
@@ -2089,7 +2131,7 @@ ReconstructionResult reconstructSolve(const std::vector<FrameObservation>& obser
   auto track = initial >= 0 ? alignTrack(cameraPoses, gripQuatTables().grips[initial])
                             : alignTrack(cameraPoses, gripQuatTables().defaultStart);
   auto grips = gripsFor(out, initial, track, 0.0);
-  auto timeline = buildCameraTimeline(out, 0.0, grips, track);
+  auto timeline = buildCameraTimeline(out, 0.0, grips, track, searchFrames);
 
   std::vector<Move> scrambleMoves;
   if (!parseAlg(scramble, scrambleMoves)) {

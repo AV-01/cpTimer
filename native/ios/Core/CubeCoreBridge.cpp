@@ -271,7 +271,7 @@ char* cube_core_solve_json(CubeCoreHandle* handle,
   handle->hasLastAttempt = true;
   handle->lastAttempt = rec;
   if (!rec.ok) return dupString("null");
-  auto report = cube::summarizeSolve(scramble, stopMs, rec);
+  auto report = cube::summarizeSolve(scramble, stopMs, rec, &handle->cancelled);
   return dupString(cube::coreReportToJson(report));
 }
 
@@ -282,6 +282,11 @@ const char* cube_core_last_reason(const CubeCoreHandle* handle) {
 
 double cube_core_last_search_ms(const CubeCoreHandle* handle) {
   return handle ? handle->lastSearchMs : 0.0;
+}
+
+bool cube_core_review_uses_suspect_move(size_t firstSuspectMove, size_t evidenceEnd) {
+  // Replay starts at the scramble, so every state uses the prefix through its endpoint.
+  return firstSuspectMove != 0 && firstSuspectMove <= evidenceEnd;
 }
 
 void cube_core_free_string(char* ptr) {

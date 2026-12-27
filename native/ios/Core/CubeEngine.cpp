@@ -832,6 +832,8 @@ const CaseTables& caseTables() {
 
 bool cornerOk(const CubieState& s, int i) { return s.cp(i) == i && s.co(i) == 0; }
 bool edgeOk(const CubieState& s, int i) { return s.ep(i) == i && s.eo(i) == 0; }
+}  // namespace
+
 bool crossDone(const CubieState& s) {
   return edgeOk(s, 4) && edgeOk(s, 5) && edgeOk(s, 6) && edgeOk(s, 7);
 }
@@ -866,6 +868,8 @@ bool pllDone(const CubieState& s) {
   int d = llOffset(s, 0);
   return d >= 0 && d == llOffset(s, 16);
 }
+
+namespace {
 
 bool isUAdjust(const CubieState& before, const CubieState& after) {
   for (int a : {1, 2, -1}) {

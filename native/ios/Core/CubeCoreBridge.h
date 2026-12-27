@@ -91,6 +91,9 @@ char* cube_core_solve_json(CubeCoreHandle* handle,
 const char* cube_core_last_reason(const CubeCoreHandle* handle);
 double cube_core_last_search_ms(const CubeCoreHandle* handle);
 
+// Move numbers are one-based. Zero means no flagged move.
+bool cube_core_review_uses_suspect_move(size_t firstSuspectMove, size_t evidenceEnd);
+
 void cube_core_free_string(char* ptr);
 
 #ifdef __cplusplus

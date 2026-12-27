@@ -18,7 +18,7 @@ def executable_header(platform=2, cpu=0x0100000c):
             + struct.pack("<6I", 0x32, 24, platform, 0, 0, 0))
 
 
-def make_app(root, version="1.6.0", build="9", bundle="com.cptimer.cubevision.v150"):
+def make_app(root, version="1.6.2", build="11", bundle="com.cptimer.cubevision.v150"):
     app = root / "CubeVision.app"
     app.mkdir()
     (app / "Info.plist").write_bytes(plistlib.dumps({
@@ -43,7 +43,7 @@ class PackageTests(unittest.TestCase):
             preserved = root / "CubeVision-1.5.1-b8-803f3f5-NativeANE.ipa"
             preserved.write_bytes(b"original NativeANE release")
             app = make_app(root)
-            output = root / "CubeVision-1.6.0-b9-abcdef0-TableHands.ipa"
+            output = root / "CubeVision-1.6.2-b11-abcdef0-TableHands.ipa"
             packager.package(app, output)
             with ZipFile(output) as ipa:
                 self.assertEqual(ipa.read("Payload/CubeVision.app/Info.plist"),
@@ -69,7 +69,7 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             app = make_app(root)
-            output = root / "CubeVision-1.6.0-b9-abcdef0-TableHands.ipa"
+            output = root / "CubeVision-1.6.2-b11-abcdef0-TableHands.ipa"
             link = packager.os.link
 
             def publish_with_competing_ipa(source, destination):
@@ -86,8 +86,8 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             app = make_app(root, version="1.5.1")
-            output = root / "CubeVision-1.6.0-b9-abcdef0-TableHands.ipa"
-            with self.assertRaisesRegex(ValueError, r"Expected CubeVision 1\.6\.0 \(9\)"):
+            output = root / "CubeVision-1.6.2-b11-abcdef0-TableHands.ipa"
+            with self.assertRaisesRegex(ValueError, r"Expected CubeVision 1\.6\.2 \(11\)"):
                 packager.package(app, output)
             self.assertFalse(output.exists())
 
@@ -95,8 +95,8 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             app = make_app(root, build="8")
-            output = root / "CubeVision-1.6.0-b9-abcdef0-TableHands.ipa"
-            with self.assertRaisesRegex(ValueError, r"Expected CubeVision 1\.6\.0 \(9\)"):
+            output = root / "CubeVision-1.6.2-b11-abcdef0-TableHands.ipa"
+            with self.assertRaisesRegex(ValueError, r"Expected CubeVision 1\.6\.2 \(11\)"):
                 packager.package(app, output)
             self.assertFalse(output.exists())
 
@@ -104,7 +104,7 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             app = make_app(root, version="1.5.1", build="8")
-            output = root / "CubeVision-1.6.0-b9-abcdef0-TableHands.ipa"
+            output = root / "CubeVision-1.6.2-b11-abcdef0-TableHands.ipa"
             with self.assertRaises(ValueError):
                 packager.package(app, output)
             self.assertFalse(output.exists())
@@ -113,7 +113,7 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             app = make_app(root, bundle="com.cptimer.cubevision.v130")
-            output = root / "CubeVision-1.6.0-b9-abcdef0-TableHands.ipa"
+            output = root / "CubeVision-1.6.2-b11-abcdef0-TableHands.ipa"
             with self.assertRaises(ValueError):
                 packager.package(app, output)
             self.assertFalse(output.exists())

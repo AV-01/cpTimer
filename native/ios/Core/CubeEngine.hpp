@@ -152,6 +152,15 @@ std::vector<Move> simplifyAlg(const std::vector<Move>& moves);
 std::vector<Move> stripRotations(const std::vector<Move>& moves);
 std::string generateRandomScramble(int count = 25);
 
+// CFOP goals in a center-normalized frame with the chosen cross on D.
+bool crossDone(const CubieState& s);
+int solvedSlotMask(const CubieState& s);
+bool f2lDone(const CubieState& s);
+bool eoDone(const CubieState& s);
+bool ollDone(const CubieState& s);
+bool cornersPermuted(const CubieState& s);
+bool pllDone(const CubieState& s);
+
 // OLL / PLL tables & segmentation
 struct StepSplit {
   std::string step;

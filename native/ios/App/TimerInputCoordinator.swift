@@ -6,13 +6,8 @@ import Foundation
 @MainActor
 final class TimerInputCoordinator: ObservableObject {
     @Published private(set) var enabled: Bool
-    @Published private(set) var configuration: TableHandsConfiguration
     @Published private(set) var phase = TableHandsTrigger.Phase.waiting
-    @Published private(set) var leftReady = false
-    @Published private(set) var rightReady = false
-    @Published private(set) var status = "Place open hands in both table zones"
-    @Published private(set) var zoneCenter: Double
-    @Published private(set) var zoneWidth: Double
+    @Published private(set) var status = "Rest both hands flat"
     private(set) var generation = 0
     var onEvent: ((TableHandsEvent, Int) -> Void)?
 
@@ -27,13 +22,7 @@ final class TimerInputCoordinator: ObservableObject {
         self.camera = camera
         self.defaults = defaults
         enabled = defaults.bool(forKey: "tableHands.enabled")
-        let center = min(0.86, max(0.58, defaults.object(forKey: "tableHands.zoneCenter") as? Double ?? 0.78))
-        let width = min(0.36, max(0.18, defaults.object(forKey: "tableHands.zoneWidth") as? Double ?? 0.28))
-        zoneCenter = center
-        zoneWidth = width
-        let configuration = Self.layout(center: center, width: width)
-        self.configuration = configuration
-        trigger = TableHandsTrigger(configuration: configuration)
+        trigger = TableHandsTrigger()
     }
 
     func setEnabled(_ value: Bool) {
@@ -42,15 +31,6 @@ final class TimerInputCoordinator: ObservableObject {
         defaults.set(value, forKey: "tableHands.enabled")
         reset()
         updateDetector()
-    }
-
-    func setLayout(center: Double, width: Double) {
-        zoneCenter = min(0.86, max(0.58, center))
-        zoneWidth = min(0.36, max(0.18, width))
-        defaults.set(zoneCenter, forKey: "tableHands.zoneCenter")
-        defaults.set(zoneWidth, forKey: "tableHands.zoneWidth")
-        configuration = Self.layout(center: zoneCenter, width: zoneWidth)
-        reset()
     }
 
     func setAvailable(_ value: Bool) {
@@ -63,24 +43,15 @@ final class TimerInputCoordinator: ObservableObject {
     /// Invalidates queued recognition events across settings, sheets and captures.
     func reset() {
         generation += 1
-        trigger = TableHandsTrigger(configuration: configuration)
+        trigger = TableHandsTrigger()
         phase = .waiting
-        leftReady = false
-        rightReady = false
-        status = "Place open hands in both table zones"
+        status = "Rest both hands flat"
         camera.setFrameObserver(nil)
         detector?.setEnabled(false)
         detector = nil
         detecting = false
         updateDetector()
         onEvent?(.disarmed, generation)
-    }
-
-    private static func layout(center: Double, width: Double) -> TableHandsConfiguration {
-        var config = TableHandsConfiguration()
-        config.leftZone = HandZone(x: 0.03, y: center - 0.10, width: width, height: 0.20)
-        config.rightZone = HandZone(x: 0.97 - width, y: center - 0.10, width: width, height: 0.20)
-        return config
     }
 
     private func updateDetector() {
@@ -109,19 +80,16 @@ final class TimerInputCoordinator: ObservableObject {
         guard detecting else { return }
         let events = trigger.consume(frame)
         phase = trigger.phase
-        let ordered = frame.hands.sorted { $0.position.x < $1.position.x }
-        leftReady = ordered.count == 2 && ordered[0].isOpen && configuration.leftZone.contains(ordered[0].position)
-        rightReady = ordered.count == 2 && ordered[1].isOpen && configuration.rightZone.contains(ordered[1].position)
         if let error = frame.error {
             status = "Hand tracking: \(error). Tap the screen to stop if running."
-        } else if ordered.count != 2 {
+        } else if frame.hands.count != 2 {
             status = "Keep both hands visible — tracking loss does not start or stop"
         } else {
             switch phase {
-            case .waiting: status = "Place open hands in both table zones"
+            case .waiting: status = "Rest both hands flat"
             case .settling: status = "Keep both hands still…"
             case .armed: status = "Ready — lift both hands to start"
-            case .running: status = "Return both open hands to the zones to stop · tap also stops"
+            case .running: status = "Rest both hands flat to stop · tap also stops"
             case .stopped: status = "Stopped"
             }
         }
