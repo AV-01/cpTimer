@@ -103,36 +103,32 @@ final class HandPoseDetector: @unchecked Sendable {
         }
         let center = HandPoint(x: palmX / Double(palmNames.count),
                                y: 1 - palmY / Double(palmNames.count))
-        // A tracked palm can still be closed or have unknown finger posture. Neither
-        // qualifies as an open resting hand, but it remains positive lift evidence.
-        return HandObservation(position: center, isOpen: isOpen(points, palm: center))
+        let posture = fingerPosture(points)
+        return HandObservation(position: center, isOpen: posture.open, isGripping: posture.gripping)
     }
 
-    private static func isOpen(
-        _ points: [VNHumanHandPoseObservation.JointName: VNRecognizedPoint], palm: HandPoint
-    ) -> Bool {
-        guard let wrist = points[.wrist] else { return false }
+    private static func fingerPosture(
+        _ points: [VNHumanHandPoseObservation.JointName: VNRecognizedPoint]
+    ) -> (open: Bool, gripping: Bool) {
+        guard let wrist = points[.wrist] else { return (false, false) }
+        var straight = 0
+        var curled = 0
         for (baseName, middleName, tipName) in fingers {
             guard let base = points[baseName], let middle = points[middleName], let tip = points[tipName],
                   min(base.confidence, min(middle.confidence, tip.confidence)) >= fingerConfidence
-            else { return false }
-            let firstSegment = distance(base, middle)
-            let secondSegment = distance(middle, tip)
-            let reach = distance(base, tip)
-            // All four long fingers must be substantially straight and extend away
-            // from the wrist. Bent cubing grips cannot qualify from a palm alone.
-            guard firstSegment > 0, secondSegment > 0,
-                  reach >= 0.88 * (firstSegment + secondSegment),
-                  distance(wrist, tip) >= 1.45 * distance(wrist, base),
-                  distance(wrist, tip) >= 1.12 * distance(wrist, middle)
-            else { return false }
+            else { continue }
+            let length = distance(base, middle) + distance(middle, tip)
+            guard length > 0 else { continue }
+            let extensionRatio = distance(base, tip) / length
+            let wristReach = distance(wrist, tip)
+            if extensionRatio >= 0.89, wristReach >= 1.4 * distance(wrist, base),
+               wristReach >= 1.08 * distance(wrist, middle) {
+                straight += 1
+            } else if extensionRatio < 0.82 || wristReach < distance(wrist, middle) {
+                curled += 1
+            }
         }
-        guard let thumbBase = points[.thumbMP], let thumbTip = points[.thumbTip],
-              min(thumbBase.confidence, thumbTip.confidence) >= fingerConfidence else { return false }
-        let center = CGPoint(x: palm.x, y: 1 - palm.y)
-        let baseRadius = hypot(thumbBase.location.x - center.x, thumbBase.location.y - center.y)
-        let tipRadius = hypot(thumbTip.location.x - center.x, thumbTip.location.y - center.y)
-        return tipRadius > 1.15 * baseRadius
+        return (straight >= 3 && curled == 0, curled >= 2)
     }
 
     private static func distance(_ a: VNRecognizedPoint, _ b: VNRecognizedPoint) -> Double {

@@ -41,22 +41,43 @@ final class TableHandsTests: XCTestCase {
         XCTAssertEqual(trigger.phase, .running, file: file, line: line)
     }
 
-    func testZonesUseTopLeftCoordinatesAndRespectCustomizedSettings() {
-        var configuration = TableHandsConfiguration()
-        XCTAssertTrue(configuration.leftZone.contains(leftRest))
-        XCTAssertFalse(configuration.leftZone.contains(leftLift))
-        XCTAssertFalse(configuration.leftZone.contains(rightRest))
-        XCTAssertFalse(configuration.rightZone.contains(leftRest))
-        configuration.leftZone = HandZone(x: 0.1, y: 0.1, width: 0.25, height: 0.3)
-        configuration.rightZone = HandZone(x: 0.65, y: 0.1, width: 0.25, height: 0.3)
-        var trigger = TableHandsTrigger(configuration: configuration)
+    func testRestingPoseCanBeAnywhereAndReturnCanShiftSideways() {
+        var trigger = TableHandsTrigger()
+        let left = HandPoint(x: 0.44, y: 0.46)
+        let right = HandPoint(x: 0.68, y: 0.48)
+        let liftLeft = HandPoint(x: 0.44, y: 0.35)
+        let liftRight = HandPoint(x: 0.68, y: 0.36)
         var events: [TableHandsEvent] = []
-        for index in 0...10 { events += trigger.consume(lifted(Double(index) * 0.05)) }
-        XCTAssertEqual(events, []) // Closed hands cannot arm, even inside configured zones.
-        for index in 11...21 {
-            events += trigger.consume(frame(Double(index) * 0.05, left: leftLift, right: rightLift))
+        for index in 0...10 {
+            events += trigger.consume(frame(Double(index) * 0.05, left: left, right: right))
         }
         XCTAssertEqual(events, [.armed])
+        for time in [0.55, 0.60] {
+            XCTAssertEqual(trigger.consume(frame(time, left: liftLeft, right: liftRight)), [])
+        }
+        XCTAssertEqual(trigger.consume(frame(0.65, left: liftLeft, right: liftRight)), [.start(0.55)])
+        for time in [0.70, 0.75, 0.80] {
+            XCTAssertEqual(trigger.consume(frame(time, left: liftLeft, right: liftRight)), [])
+        }
+        let endLeft = HandPoint(x: 0.25, y: 0.47)
+        let endRight = HandPoint(x: 0.81, y: 0.50)
+        for time in [0.85, 0.90] {
+            XCTAssertEqual(trigger.consume(frame(time, left: endLeft, right: endRight)), [])
+        }
+        XCTAssertEqual(trigger.consume(frame(0.95, left: endLeft, right: endRight)), [.stop(0.85)])
+    }
+
+    func testGripCanStartFromShallowCameraAngle() {
+        var trigger = TableHandsTrigger()
+        arm(&trigger)
+        for time in [0.55, 0.60, 0.65] {
+            let hands = [
+                HandObservation(position: HandPoint(x: 0.32, y: 0.80), isOpen: false, isGripping: true),
+                HandObservation(position: HandPoint(x: 0.68, y: 0.80), isOpen: false, isGripping: true),
+            ]
+            XCTAssertEqual(trigger.consume(TableHandsFrame(timestamp: time, hands: hands, error: nil)),
+                           time == 0.65 ? [.start(0.55)] : [])
+        }
     }
 
     func testStableOpenHandsArmOnceAndAreSortedSpatially() {
@@ -259,7 +280,7 @@ final class TableHandsTests: XCTestCase {
         XCTAssertEqual(trigger.consume(frame(1.0)), [.stop(0.90)])
     }
 
-    func testMotionInsideZonesRestartsStopConfirmation() {
+    func testMotionNearTheRestingHeightRestartsStopConfirmation() {
         var trigger = TableHandsTrigger()
         run(&trigger)
         XCTAssertEqual(trigger.consume(frame(0.70)), [])

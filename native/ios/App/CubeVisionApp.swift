@@ -21,6 +21,7 @@ private struct SavedSolve: Codable {
     let scramble: String
     let videoName: String
     let report: SolveReport
+    var suspectMove: Int? = nil
 }
 
 private struct SavedCapture: Codable {
@@ -365,6 +366,18 @@ private final class SolveController: ObservableObject {
         pipeline.cancel()
     }
 
+    func saveSuspectMove(_ move: Int?, videoName: String) throws {
+        guard var solve = saved, solve.videoName == videoName else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        if let move, (move <= 0 || move > solve.report.moves.count) {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        solve.suspectMove = move
+        try JSONEncoder().encode(solve).write(to: folder.appendingPathComponent("latest.json"), options: .atomic)
+        saved = solve
+    }
+
     private func persistCapture() async throws {
         capture?.pipeline = try await pipeline.diagnosticReport()
         guard let capture else { return }
@@ -468,7 +481,11 @@ private struct SolveScreen: View {
         .onChange(of: reviewing) { _, _ in model.setHandSurfaceAvailable(handSurfaceAvailable) }
         .sheet(isPresented: $details) { detailsScreen }
         .sheet(isPresented: $reconstruction) {
-            if let solve = model.saved { ReconstructionView(report: solve.report) }
+            if let solve = model.saved {
+                ReconstructionView(report: solve.report, suspectMove: solve.suspectMove) { move in
+                    try model.saveSuspectMove(move, videoName: solve.videoName)
+                }
+            }
         }
         .sheet(isPresented: $reviewing) {
             if let url = reviewURL { VideoPlayer(player: AVPlayer(url: url)).ignoresSafeArea() }
@@ -480,7 +497,7 @@ private struct SolveScreen: View {
             ZStack {
                 CameraPreview(session: model.camera.session)
                     .ignoresSafeArea()
-                TimerCameraGuide(session: model.camera.session, input: model.timerInput)
+                CameraGuide(session: model.camera.session)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                 Color.clear.contentShape(Rectangle())
@@ -572,8 +589,10 @@ private struct SolveScreen: View {
                 } else if let notice = model.notice {
                     Text(notice).font(.callout)
                 } else if let solve = model.saved, solve.videoName == model.capture?.videoName {
-                    Button("View reconstruction") { reconstruction = true }.buttonStyle(.borderedProminent)
-                    phases(solve.report)
+                    Button(solve.report.decisions?.isEmpty == false ? "Review solve" : "View reconstruction") {
+                        reconstruction = true
+                    }.buttonStyle(.borderedProminent)
+                    phases(solve.report, suspectMove: solve.suspectMove)
                 }
                 if let video = model.captureVideo { ShareLink("Save / share original video", item: video).buttonStyle(.bordered) }
                 Button("Next solve") { Task { await model.nextSolve() } }
@@ -583,7 +602,7 @@ private struct SolveScreen: View {
         }
     }
 
-    private func phases(_ report: SolveReport) -> some View {
+    private func phases(_ report: SolveReport, suspectMove: Int?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(report.phases.enumerated()), id: \.offset) { index, phase in
                 VStack(alignment: .leading, spacing: 4) {
@@ -593,10 +612,15 @@ private struct SolveScreen: View {
                 }.foregroundStyle(phaseColor(phase.label))
             }
             Text("Coach").font(.headline)
-            if report.tips.isEmpty { Text("No clear improvement flagged for this solve.").font(.caption) }
-            ForEach(Array(report.tips.enumerated()), id: \.offset) { _, tip in
-                Text(tip.title).bold()
-                Text(tip.detail).font(.caption)
+            if let suspectMove {
+                Text("Move \(suspectMove) is flagged. Open the review to see which grades still have evidence.")
+                    .font(.caption)
+            } else {
+                if report.tips.isEmpty { Text("No clear improvement flagged for this solve.").font(.caption) }
+                ForEach(Array(report.tips.enumerated()), id: \.offset) { _, tip in
+                    Text(tip.title).bold()
+                    Text(tip.detail).font(.caption)
+                }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -644,7 +668,7 @@ private struct SolveScreen: View {
                     Section("Latest solve") {
                         Text("\(solve.report.totalMs / 1000, specifier: "%.2f") s · \(solve.report.moves.count) moves")
                         Button("View reconstruction") { details = false; reconstruction = true }
-                        phases(solve.report)
+                        phases(solve.report, suspectMove: solve.suspectMove)
                     }
                 }
             }
@@ -679,33 +703,10 @@ private struct TimerInputSettings: View {
                 .accessibilityIdentifier("timer.tableHandsToggle")
             Text("Both open hands still for 0.5 seconds readies the timer. Lift both to start; return both open hands to stop. Tap the screen for a manual stop.")
                 .font(.caption)
-            Text("Keep both zones and the cube visible. This estimates a visual gesture, not physical table contact; camera frame rate limits timing accuracy.")
+            Text("Keep both hands and the cube in view. The camera learns where your hands rest each solve.")
                 .font(.caption).foregroundStyle(.secondary)
-            if input.enabled {
-                VStack(alignment: .leading) {
-                    Text("Zone height")
-                    Slider(value: Binding(get: { input.zoneCenter },
-                                          set: { input.setLayout(center: $0, width: input.zoneWidth) }),
-                           in: 0.58...0.86)
-                        .accessibilityIdentifier("timer.zoneHeight")
-                    Text("Zone width")
-                    Slider(value: Binding(get: { input.zoneWidth },
-                                          set: { input.setLayout(center: input.zoneCenter, width: $0) }),
-                           in: 0.18...0.36)
-                        .accessibilityIdentifier("timer.zoneWidth")
-                }
-            }
+                .accessibilityIdentifier("timer.handPlacement")
         }.disabled(disabled)
-    }
-}
-
-private struct TimerCameraGuide: View {
-    let session: AVCaptureSession
-    @ObservedObject var input: TimerInputCoordinator
-
-    var body: some View {
-        CameraGuide(session: session, handConfiguration: input.enabled ? input.configuration : nil,
-                    leftReady: input.leftReady, rightReady: input.rightReady)
     }
 }
 
@@ -802,15 +803,9 @@ private struct ReconstructionStatus: View {
 
 private struct CameraGuide: UIViewRepresentable {
     let session: AVCaptureSession
-    var handConfiguration: TableHandsConfiguration?
-    var leftReady = false
-    var rightReady = false
 
     final class Surface: UIView {
         var session: AVCaptureSession?
-        var handConfiguration: TableHandsConfiguration?
-        var leftReady = false
-        var rightReady = false
         override func draw(_ rect: CGRect) {
             guard let device = (session?.inputs.first as? AVCaptureDeviceInput)?.device,
                   let context = UIGraphicsGetCurrentContext() else { return }
@@ -829,19 +824,7 @@ private struct CameraGuide: UIViewRepresentable {
             context.setStrokeColor(UIColor.yellow.cgColor)
             context.setLineWidth(3)
             context.stroke(region.insetBy(dx: 1.5, dy: 1.5))
-            if let config = handConfiguration {
-                for (zone, ready, label) in [(config.leftZone, leftReady, "L hand"), (config.rightZone, rightReady, "R hand")] {
-                    let box = CGRect(x: x + CGFloat(zone.x) * width, y: y + CGFloat(zone.y) * height,
-                                     width: CGFloat(zone.width) * width, height: CGFloat(zone.height) * height)
-                    let color: UIColor = ready ? .systemGreen : .systemCyan
-                    context.setFillColor(color.withAlphaComponent(0.16).cgColor)
-                    context.fill(box)
-                    context.setStrokeColor(color.cgColor)
-                    context.stroke(box.insetBy(dx: 2, dy: 2))
-                    (label as NSString).draw(at: CGPoint(x: box.minX + 8, y: box.minY + 8),
-                        withAttributes: [.foregroundColor: color, .font: UIFont.boldSystemFont(ofSize: 15)])
-                }
-            }
+
         }
     }
     func makeUIView(context: Context) -> Surface {
@@ -850,27 +833,33 @@ private struct CameraGuide: UIViewRepresentable {
         view.isOpaque = false
         view.contentMode = .redraw
         view.session = session
-        view.handConfiguration = handConfiguration
-        view.leftReady = leftReady
-        view.rightReady = rightReady
         return view
     }
     func updateUIView(_ view: Surface, context: Context) {
         view.session = session
-        view.handConfiguration = handConfiguration
-        view.leftReady = leftReady
-        view.rightReady = rightReady
         view.setNeedsDisplay()
     }
 }
 
 private struct ReconstructionView: View {
     let report: SolveReport
+    let suspectMove: Int?
+    let saveSuspectMove: (Int?) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var index = 0
     @State private var playing = false
     @State private var speed = 1.0
     @State private var position = 0.0
+    @State private var selectedDecision: Int?
+    @State private var alternativeIndex = 0
+    @State private var samePairIndex = 0
+    @State private var pairOrderIndex = 0
+    @State private var pairOrderAlternative = true
+    @State private var flagSaveFailed = false
+
+    private var decisions: [SolveReport.Decision] {
+        (report.decisions ?? []).filter { $0.start >= 0 && $0.start < $0.end && $0.end <= report.moves.count }
+    }
 
     private var validStates: [String]? {
         guard let states = report.states, states.count == report.moves.count + 1,
@@ -880,41 +869,112 @@ private struct ReconstructionView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    if let states = validStates {
-                        CubeScene(facelets: states[index]).frame(height: 300)
-                        Text(index == 0 ? "Start" : report.moves[index - 1].move)
-                            .font(.largeTitle.bold()).foregroundStyle(.blue)
-                        Text("\(index) / \(report.moves.count) · \(position / 1000, specifier: "%.2f") s")
-                            .font(.caption.monospacedDigit())
-                        TPSGraph(report: report).frame(height: 55)
-                        Slider(value: Binding(get: { position }, set: { value in
-                            position = value
-                            index = report.moves.prefix { $0.endMs <= value }.count
-                        }), in: 0...max(1, report.totalMs))
-                        HStack(spacing: 30) {
-                            Button { step(-1) } label: { Image(systemName: "backward.end.fill") }
-                            Button { playing.toggle() } label: { Image(systemName: playing ? "pause.fill" : "play.fill") }
-                            Button { step(1) } label: { Image(systemName: "forward.end.fill") }
-                        }.buttonStyle(.bordered)
-                        Picker("Speed", selection: $speed) {
-                            ForEach([0.25, 0.5, 1.0, 2.0], id: \.self) { value in
-                                Text("\(value, specifier: "%g")×").tag(value)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        if let states = validStates {
+                            CubeScene(facelets: states[index]).frame(height: 300).id("replay-start")
+                            Text(index == 0 ? "Start" : report.moves[index - 1].move)
+                                .font(.largeTitle.bold()).foregroundStyle(.blue)
+                            Text("\(index) / \(report.moves.count) · \(position / 1000, specifier: "%.2f") s")
+                                .font(.caption.monospacedDigit())
+                            TPSGraph(report: report).frame(height: 55)
+                            Slider(value: Binding(get: { position }, set: { value in
+                                position = value
+                                index = report.moves.prefix { $0.endMs <= value }.count
+                            }), in: 0...max(1, report.totalMs))
+                            HStack(spacing: 30) {
+                                Button { step(-1) } label: { Image(systemName: "backward.end.fill") }
+                                Button { playing.toggle() } label: { Image(systemName: playing ? "pause.fill" : "play.fill") }
+                                Button { step(1) } label: { Image(systemName: "forward.end.fill") }
+                            }.buttonStyle(.bordered)
+                            Picker("Speed", selection: $speed) {
+                                ForEach([0.25, 0.5, 1.0, 2.0], id: \.self) { value in
+                                    Text("\(value, specifier: "%g")×").tag(value)
+                                }
+                            }.pickerStyle(.segmented)
+                            if index > 0 && (suspectMove.map { index < $0 } ?? true) {
+                                Button("Flag move \(index)", systemImage: "flag") { updateFlag(index) }
+                                    .buttonStyle(.bordered)
+                                    .disabled(playing)
                             }
-                        }.pickerStyle(.segmented)
-                    } else {
-                        Text("Cube state history is unavailable for this solve.")
-                    }
-                    ForEach(Array(report.phases.enumerated()), id: \.offset) { phaseIndex, phase in
-                        VStack(alignment: .leading) {
-                            Text("\(phase.label) · \(phase.moveCount) moves · \(phase.durationMs / 1000, specifier: "%.2f") s").font(.caption.bold())
-                            Text(phase.algorithm).font(.body.monospaced()).textSelection(.enabled)
-                        }.foregroundStyle(phaseColor(phase.label)).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    Text(report.moves.enumerated().map { "\($0.offset + 1). \($0.element.move) \(String(format: "%.2f", $0.element.endMs / 1000))s" }.joined(separator: " · "))
-                        .font(.caption.monospaced()).textSelection(.enabled)
-                }.padding()
+                        } else {
+                            Text("Cube state history is unavailable for this solve.")
+                        }
+                        if let suspectMove {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("Move \(suspectMove) flagged", systemImage: "flag.fill")
+                                    .font(.subheadline.bold())
+                                Text("The cube position is uncertain from this move onward.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                HStack {
+                                    if validStates != nil {
+                                        Button("Jump to move") {
+                                            jump(to: suspectMove)
+                                            scroll.scrollTo("replay-start", anchor: .top)
+                                        }
+                                    }
+                                    Button("Clear flag") { updateFlag(nil) }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if !decisions.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Solve review").font(.headline)
+                                Text("Grades use reconstructed moves. The ranking weighs turns, rotations, and front and back turns.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if let decision = decisions.first(where: { $0.start == selectedDecision }) {
+                                    comparison(decision)
+                                }
+                                ForEach(decisions, id: \.start) { decision in
+                                    Button {
+                                        selectedDecision = decision.start
+                                        alternativeIndex = 0
+                                        samePairIndex = 0
+                                        pairOrderIndex = 0
+                                        pairOrderAlternative = true
+                                        jump(to: decision.start)
+                                        if validStates != nil { scroll.scrollTo("replay-start", anchor: .top) }
+                                    } label: {
+                                        HStack {
+                                            Text(phaseName(decision.phase)).font(.subheadline.bold())
+                                            Text("Moves \(decision.start + 1)–\(decision.end)")
+                                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                            Spacer(minLength: 4)
+                                            Text(displayGrade(decision))
+                                                .font(.caption.bold())
+                                                .foregroundStyle(gradeColor(displayGrade(decision)))
+                                            Image(systemName: "chevron.right").font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .padding(.vertical, 6)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(selectedDecision == decision.start ? [.isSelected] : [])
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                        }
+                        ForEach(Array(report.phases.enumerated()), id: \.offset) { phaseIndex, phase in
+                            VStack(alignment: .leading) {
+                                Text("\(phase.label) · \(phase.moveCount) moves · \(phase.durationMs / 1000, specifier: "%.2f") s").font(.caption.bold())
+                                Text(phase.algorithm).font(.body.monospaced()).textSelection(.enabled)
+                            }.foregroundStyle(phaseColor(phase.label)).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        Text(report.moves.enumerated().map { "\($0.offset + 1). \($0.element.move) \(String(format: "%.2f", $0.element.endMs / 1000))s" }.joined(separator: " · "))
+                            .font(.caption.monospaced()).textSelection(.enabled)
+                    }.padding()
+                }
+            }
+            .alert("Couldn’t save the flag", isPresented: $flagSaveFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Your previous review is still available.")
             }
             .navigationTitle("Reconstruction")
             .navigationBarTitleDisplayMode(.inline)
@@ -935,10 +995,163 @@ private struct ReconstructionView: View {
         }.preferredColorScheme(.dark)
     }
 
-    private func step(_ delta: Int) {
+    private func phaseName(_ phase: String) -> String {
+        phase == "cross" ? "Cross" : phase.uppercased()
+    }
+
+    private func gradeColor(_ grade: String) -> Color {
+        switch grade {
+        case "Great": .cyan
+        case "Good": .green
+        case "Inaccuracy": .yellow
+        case "Blunder": .red
+        default: .secondary
+        }
+    }
+
+    private func usesSuspectMove(through end: Int) -> Bool {
+        cube_core_review_uses_suspect_move(suspectMove ?? 0, end)
+    }
+
+    private func displayGrade(_ decision: SolveReport.Decision) -> String {
+        usesSuspectMove(through: decision.end) ? "Unclear" : decision.grade
+    }
+
+    private func updateFlag(_ move: Int?) {
         playing = false
-        index = min(report.moves.count, max(0, index + delta))
+        do {
+            try saveSuspectMove(move)
+            alternativeIndex = 0
+            samePairIndex = 0
+            pairOrderIndex = 0
+        } catch {
+            flagSaveFailed = true
+        }
+    }
+
+    private func comparison(_ decision: SolveReport.Decision) -> some View {
+        let played = report.moves[decision.start..<decision.end].map(\.move).joined(separator: " ")
+        let equivalent = decision.basis == "same-state-replacement"
+        let uncertain = usesSuspectMove(through: decision.end)
+        let grade = displayGrade(decision)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("\(phaseName(decision.phase)) · \(grade)")
+                .font(.subheadline.bold())
+                .foregroundStyle(gradeColor(grade))
+            Text(uncertain ? "Reconstructed moves" : "You played").font(.caption.bold())
+            Text(played).font(.callout.monospaced()).textSelection(.enabled)
+            if !uncertain, let pair = decision.samePair {
+                Text("Same pair · \(pair.slot)").font(.caption.bold())
+                Text("Slots use the starting cross-down view.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(pair.moves.joined(separator: " ")).font(.callout.monospaced()).textSelection(.enabled)
+                Text("Played \(pair.playedTurns) turns · \(pair.playedRotations) rotations")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Alternative \(pair.alternativeTurns) turns · \(pair.alternativeRotations) rotations")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Solved slots after either line · \(pair.solvedSlots.joined(separator: ", "))")
+                    .font(.caption).foregroundStyle(.secondary)
+                alternativeReplay(pair.moves, states: pair.states, step: $samePairIndex)
+                Divider()
+            }
+            if let order = decision.pairOrder, order.end >= decision.end, order.end <= report.moves.count {
+                if usesSuspectMove(through: order.end) {
+                    if !uncertain {
+                        Text("Pair-order comparison hidden because it includes the flagged move.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    pairOrderReview(order, from: decision.start)
+                    Divider()
+                }
+            }
+            if uncertain {
+                Text("Grade withheld because this decision depends on the flagged move.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let loss = decision.loss {
+                Text(equivalent ? "Alternative to the same position" : "Reference continuation to solved")
+                    .font(.caption.bold())
+                Text(decision.alternativeMoves.isEmpty ? "No moves needed" :
+                        decision.alternativeMoves.joined(separator: " "))
+                    .font(.callout.monospaced()).textSelection(.enabled)
+                Text(scoreSummary(loss))
+                    .font(.caption).foregroundStyle(.secondary)
+                if equivalent {
+                    Text("This comparison counts turns and rotations.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                alternativeReplay(decision.alternativeMoves, states: decision.alternativeStates,
+                                  step: $alternativeIndex)
+            } else {
+                Text("The search didn’t find enough evidence for a grade.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func pairOrderReview(_ order: SolveReport.Decision.PairOrder, from start: Int) -> some View {
+        let moves = pairOrderAlternative ? order.moves : report.moves[start..<order.end].map(\.move)
+        let states = pairOrderAlternative ? order.states : (validStates.map { Array($0[start...order.end]) } ?? [])
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Pair order through F2L").font(.caption.bold())
+            Text("Both lines finish all four slots. First slots use the starting cross-down view.")
+                .font(.caption).foregroundStyle(.secondary)
+            orderSummary("Played", order.played)
+            orderSummary("Alternative", order.alternative)
+            Picker("Pair order replay", selection: $pairOrderAlternative) {
+                Text("Played").tag(false)
+                Text("Alternative").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: pairOrderAlternative) { _, _ in pairOrderIndex = 0 }
+            Text(moves.joined(separator: " ")).font(.callout.monospaced()).textSelection(.enabled)
+            alternativeReplay(moves, states: states, step: $pairOrderIndex)
+        }
+    }
+
+    private func orderSummary(_ title: String, _ line: SolveReport.Decision.PairOrder.Line) -> some View {
+        Text("\(title) · \(line.first) first · \(line.turns) turns · \(line.rotations) rotations · \(line.score) points")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func alternativeReplay(_ moves: [String], states: [String], step: Binding<Int>) -> some View {
+        let index = step.wrappedValue
+        if !moves.isEmpty, states.count == moves.count + 1, states.indices.contains(index) {
+            CubeScene(facelets: states[index]).frame(height: 160)
+            HStack {
+                Button("Previous", systemImage: "chevron.left") { step.wrappedValue -= 1 }
+                    .disabled(index == 0)
+                Spacer()
+                Text(index == 0 ? "Start" : moves[index - 1])
+                    .font(.callout.monospaced())
+                    .accessibilityLabel("Alternative move \(index) of \(moves.count)")
+                Spacer()
+                Button("Next", systemImage: "chevron.right") { step.wrappedValue += 1 }
+                    .disabled(index == moves.count)
+            }
+            .buttonStyle(.bordered)
+            .labelStyle(.iconOnly)
+        }
+    }
+
+    private func scoreSummary(_ loss: Int) -> String {
+        if loss == 0 { return "Both choices scored equally." }
+        if loss < 0 { return "Your choice scored \(loss.magnitude) points lower." }
+        return "The reference scored \(loss) points lower."
+    }
+
+    private func jump(to moveIndex: Int) {
+        playing = false
+        index = min(report.moves.count, max(0, moveIndex))
         position = index == 0 ? 0 : max(0, report.moves[index - 1].endMs)
+    }
+
+    private func step(_ delta: Int) {
+        jump(to: index + delta)
     }
 }
 

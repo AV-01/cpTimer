@@ -77,6 +77,18 @@ Next, review the [3×3 CFOP engine design](docs/CFOP-ENGINE-DESIGN.md) before
 implementing it. Preserve the working vision pipeline; no new UI or unrelated
 features are part of this design task.
 
+### Future CubeVision features
+
+- Reduce extraction latency below clip duration so recordings can be processed without a growing backlog. Validate on a physical phone.
+- Add an algorithm trainer once extraction is fast enough for repeated drills.
+- Add Roux phase breakdowns as a future analysis track.
+- Deepen cross and F2L analysis.
+- Streamline the interface and add a light mode.
+
+## Desktop timer
+
+Run the local timer, webcam recording, move reconstruction and CFOP decision review in a Chromium app window. See the [desktop setup](packages/desktop/README.md).
+
 ## Current latency
 
 | User-reported run | Timeline moves | Total | Read | Solve |
@@ -120,9 +132,9 @@ predates the native implementation below; the PWA remains separate.
 
 ## Native iPhone app
 
-`native/ios` on branch `native/cube-vision` targets **1.6.0 (9), TableHands**,
+The previous **1.6.0 (9), TableHands** release from `native/ios` on `native/cube-vision` was
 a standalone SwiftUI app for local signing with iloader. Its visible name is
-**CubeVision 1.6**. The bundle ID stays `com.cptimer.cubevision.v150` to reuse
+**CubeVision 1.6**. The next build, **1.6.1 (10)**, replaces the fixed hand zones with a resting pose learned from both visible open hands each solve. It uses Apple Vision landmarks to detect the lift and open-hand return, with a manual tap fallback. The bundle ID stays `com.cptimer.cubevision.v150` to reuse
 the existing free-signing slot; 1.6 replaces that installed app rather than
 occupying another slot. Free signing's active-app limit and renewal requirements
 still apply; no Apple credentials enter CI.
@@ -144,17 +156,14 @@ and the existing cube reconstruction path remains unchanged. Simulator and
 synthetic tests cannot establish real-hand reliability, phone ANE placement,
 camera throughput or thermal behavior.
 
-- **Optional table-hands timer:** Apple Vision tracks two open hands in separate
-  on-screen table zones. A stable half-second hold arms the timer; confirmed
-  lifting starts it, and a confirmed stable return stops it. Missing or
-  ambiguous hands do not count as a lift. This is a camera-based gesture proxy,
-  **not physical table-contact sensing or a certified timing device**.
-  Enable it in **Details → Table hands**, adjust zone height/width to match the
-  table, then close Details to use the live guides. Turn it off to restore
-  hold/release input; a screen tap remains an emergency stop while running.
-  Recording begins provisionally when armed, so recognition delay does not
-  discard the lift. Timer/reconstruction timestamps share the detected lift
-  origin, and initial frames are repaired from the saved movie.
+- **Optional table-hands timer:** in **Details → Table hands**, enable the
+  camera input and keep both palms and the cube visible. A stable half-second
+  of open hands learns their resting pose and arms the timer. Confirmed lift
+  or gripping motion starts timing, and a stable open-hand return stops it.
+  Tracking loss cannot start or stop a solve. The screen still supports a
+  manual stop. Camera landmarks approximate the gesture and timing depends
+  on frame cadence. Provisional recording starts at arming so the timer can
+  use the original camera timestamp for the lift.
 - **Record:** front/back unmirrored portrait camera, lower-half acquisition guide,
   scramble/net overlay and the original full-frame 720p movie on disk. Hand
   detection shares the camera feed but does not supply cube observations.
@@ -173,13 +182,13 @@ camera throughput or thermal behavior.
   and TPS graph remain available; sharing clips/diagnostics is explicit.
 
 The `Native iPhone device build` workflow compiles/tests the same source on a
-hosted Mac, then packages `CubeVision-1.6.0-b9-<commit>-TableHands.ipa`.
-Its `CubeVision-v1.6.0-b9-TableHands` artifact is unsigned for iloader. The
-packager checks embedded version **1.6.0**, build **9**, the retained bundle ID,
+hosted Mac, then packages `CubeVision-1.6.1-b10-<commit>-TableHands.ipa`.
+Its `CubeVision-v1.6.1-b10-TableHands` artifact is unsigned for iloader. The
+packager checks embedded version **1.6.1**, build **10**, the retained bundle ID,
 arm64 iPhone executable and compiled model, and refuses to overwrite an IPA.
 SwiftPM runs scoped flow, `TableHandsTests` and `SolveTimingTests` checks; iOS
-Simulator covers native-core/replay, Apple raw-output parity and the actual
-toggle/zone settings UI. Original media is not required
+Simulator covers native-core/replay, Apple raw-output parity and the hands-free
+toggle settings UI. Original media is not required
 in CI, and no user recording is uploaded by the build.
 
 **Handoff:** compare 1.6 against the preserved 1.5.1 baseline on a physical phone,

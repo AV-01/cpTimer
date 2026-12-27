@@ -19,6 +19,44 @@ struct SolveReport: Codable, Sendable {
         let title: String
         let detail: String
     }
+    struct Decision: Codable, Sendable {
+        struct SamePair: Codable, Sendable {
+            let slot: String
+            let solvedSlots: [String]
+            let playedTurns: Int
+            let playedRotations: Int
+            let alternativeTurns: Int
+            let alternativeRotations: Int
+            let moves: [String]
+            let states: [String]
+        }
+
+        struct PairOrder: Codable, Sendable {
+            struct Line: Codable, Sendable {
+                let first: String
+                let turns: Int
+                let rotations: Int
+                let score: Int
+            }
+            let end: Int
+            let played: Line
+            let alternative: Line
+            let moves: [String]
+            let states: [String]
+        }
+
+        let start: Int
+        let end: Int
+        let phase: String
+        let grade: String
+        let basis: String
+        let loss: Int?
+        let alternativeMoves: [String]
+        let alternativeStates: [String]
+        let samePair: SamePair?
+        let pairOrder: PairOrder?
+    }
+    let decisions: [Decision]?
     let moves: [Move]
     let states: [String]?
     let phases: [Phase]
@@ -80,6 +118,7 @@ struct VideoScanProgress {
 }
 
 private struct CoreReport: Decodable {
+    let decisions: [SolveReport.Decision]?
     let moves: [SolveReport.Move]
     let states: [String]?
     let phases: [SolveReport.Phase]
@@ -459,7 +498,7 @@ final class CubePipeline: @unchecked Sendable {
         diagnostics.observations.append(diagText)
         diagnostics.backendDetails = vision.diagnostics
         guard let result = try JSONDecoder().decode(CoreReport?.self, from: Data(text.utf8)) else { return nil }
-        return SolveReport(moves: result.moves, states: result.states, phases: result.phases, tips: result.tips,
+        return SolveReport(decisions: result.decisions, moves: result.moves, states: result.states, phases: result.phases, tips: result.tips,
             totalMs: result.totalMs, postStopMs: max(0, ProcessInfo.processInfo.systemUptime - stopHost) * 1_000,
             backend: vision.backend, observations: Int(cube_core_count(core)),
             replayedVideo: replay, penalty: result.penalty)

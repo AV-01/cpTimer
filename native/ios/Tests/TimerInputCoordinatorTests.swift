@@ -19,17 +19,4 @@ final class TimerInputCoordinatorTests: XCTestCase {
         XCTAssertFalse(TimerInputCoordinator(camera: SolveCamera(), defaults: defaults).enabled)
     }
 
-    func testZoneSettingsPersistWithinSupportedCameraBounds() async throws {
-        let suite = "TableHandsTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let input = TimerInputCoordinator(camera: SolveCamera(), defaults: defaults)
-        input.setLayout(center: 0.72, width: 0.32)
-        let reopened = TimerInputCoordinator(camera: SolveCamera(), defaults: defaults)
-        XCTAssertEqual(reopened.configuration, input.configuration)
-        input.setLayout(center: 1.2, width: 0.8)
-        XCTAssertLessThanOrEqual(input.configuration.leftZone.y + input.configuration.leftZone.height, 1)
-        XCTAssertLessThan(input.configuration.leftZone.x + input.configuration.leftZone.width,
-                          input.configuration.rightZone.x)
-    }
 }
