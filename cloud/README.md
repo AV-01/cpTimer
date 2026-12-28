@@ -15,8 +15,17 @@ modal deploy cloud/modal_app.py
 Modal prints your endpoint URL, e.g.:
 
 ```
-https://<your-user>--cptimer-vision-api-api.modal.run
+https://av-01--cptimer-vision-api-api.us-east.modal.run
 ```
+
+## Measured Live Smoke Test (T4 CUDA, 1 s / 20-frame clip)
+
+- `GET /health` (cold): **3.45 s**
+- `POST /v1/cfop` (warm, missed OLL-skip review): **0.60 s**
+- `POST /v1/reconstruct` (1st CUDA load, 20 blank frames): **4.26 s** (`modelLoadMs: 1394.5`, `inferenceMs: 1469.6`, `providers: ['CUDAExecutionProvider', 'CPUExecutionProvider']`)
+- `POST /v1/reconstruct` (warm T4, 20 blank frames): **0.69 s** round-trip (`totalMs: 209.2`, `inferenceMs: 141.5`, `decodeMs: 11.5`, `solveMs: 7.6`)
+
+*(Blank frames only trigger `bbox` detection, not `pose` + full move search—test with a real filmed 3×3 solve to measure full end-to-end latency.)*
 
 ## Optional Auth & CORS
 

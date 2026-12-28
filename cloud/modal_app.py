@@ -14,8 +14,6 @@ C++17 CFOP decision engine run here. Uploaded video clips are stored only in
 an ephemeral temp file and deleted immediately after decoding.
 """
 
-from __future__ import annotations
-
 import hashlib
 import hmac
 import json
@@ -43,6 +41,12 @@ BBOX_NMS_IOU = 0.44
 BBOX_MAX_KEEP = 20
 POSE_CROP_PAD = 0.26
 VALID_FACES = set("URFDLB")
+
+try:
+    from fastapi import FastAPI, HTTPException, Request
+    from fastapi.middleware.cors import CORSMiddleware
+except ImportError:
+    FastAPI = HTTPException = Request = CORSMiddleware = None
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -195,10 +199,6 @@ def _run_cfop(state: str, moves: str, cross: str, two_look: bool) -> dict:
 
 def create_fastapi_app(get_sessions):
     """Build the FastAPI app (importable locally without Modal)."""
-    from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
-    from fastapi.middleware.cors import CORSMiddleware
-    from pydantic import BaseModel
-
     origins_env = os.environ.get("CPTIMER_ALLOWED_ORIGINS", "*").strip()
     allowed_origins = ["*"] if origins_env == "*" else [o.strip() for o in origins_env.split(",") if o.strip()]
 
@@ -211,12 +211,6 @@ def create_fastapi_app(get_sessions):
         allow_headers=["Authorization", "Content-Type"],
     )
 
-    class CfopRequest(BaseModel):
-        state: str
-        moves: str
-        cross: str = "D"
-        twoLook: bool = False
-
     @web.get("/health")
     def health():
         return {
@@ -227,11 +221,23 @@ def create_fastapi_app(get_sessions):
         }
 
     @web.post("/v1/cfop")
-    def cfop_endpoint(body: CfopRequest, authorization: str | None = Header(default=None)):
-        if not _check_auth(authorization):
+    async def cfop_endpoint(request: Request):
+        if not _check_auth(request.headers.get("authorization")):
             raise HTTPException(status_code=401, detail="Unauthorized.")
         try:
-            return _run_cfop(body.state, body.moves, body.cross, body.twoLook)
+            body = await request.json()
+        except Exception as err:
+            raise HTTPException(status_code=400, detail="Invalid JSON body.") from err
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Expected JSON object.")
+        state = body.get("state")
+        moves = body.get("moves")
+        cross = body.get("cross", "D")
+        two_look = bool(body.get("twoLook", False))
+        if not isinstance(state, str) or not isinstance(moves, str) or not isinstance(cross, str):
+            raise HTTPException(status_code=400, detail="Expected JSON with state, moves, cross, twoLook.")
+        try:
+            return _run_cfop(state, moves, cross, two_look)
         except ValueError as err:
             raise HTTPException(status_code=400, detail=str(err)) from err
         except subprocess.TimeoutExpired as err:
@@ -240,23 +246,27 @@ def create_fastapi_app(get_sessions):
             raise HTTPException(status_code=422, detail=str(err)) from err
 
     @web.post("/v1/reconstruct")
-    async def reconstruct_endpoint(
-        video: UploadFile = File(...),
-        scramble: str = Form(...),
-        startMs: float = Form(0.0),
-        stopMs: float = Form(0.0),
-        topFace: str = Form("D"),
-        frontFace: str = Form("B"),
-        sampleFps: float = Form(20.0),
-        analyzeCfop: bool = Form(True),
-        twoLook: bool = Form(False),
-        authorization: str | None = Header(default=None),
-    ):
+    async def reconstruct_endpoint(request: Request):
         import cv2
         import numpy as np
 
-        if not _check_auth(authorization):
+        if not _check_auth(request.headers.get("authorization")):
             raise HTTPException(status_code=401, detail="Unauthorized.")
+        form = await request.form()
+        video = form.get("video")
+        if video is None or not hasattr(video, "read"):
+            raise HTTPException(status_code=400, detail="Missing video file field.")
+        scramble = str(form.get("scramble") or "")
+        try:
+            startMs = float(form.get("startMs") or 0.0)
+            stopMs = float(form.get("stopMs") or 0.0)
+            sampleFps = float(form.get("sampleFps") or 20.0)
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail="Invalid numeric parameter.") from err
+        topFace = str(form.get("topFace") or "D")
+        frontFace = str(form.get("frontFace") or "B")
+        analyzeCfop = str(form.get("analyzeCfop") or "true").lower() not in ("0", "false", "no")
+        twoLook = str(form.get("twoLook") or "false").lower() in ("1", "true", "yes")
         if topFace not in VALID_FACES or frontFace not in VALID_FACES:
             raise HTTPException(status_code=400, detail="Invalid topFace or frontFace.")
         if not scramble.strip() or len(scramble) > 1024:
@@ -447,7 +457,7 @@ if modal is not None:
     image = (
         modal.Image.debian_slim(python_version="3.11")
         .apt_install("cmake", "g++", "build-essential", "libglib2.0-0", "libgl1")
-        .pip_install("fastapi[standard]", "python-multipart", "onnxruntime-gpu", "opencv-python-headless", "numpy")
+        .pip_install("fastapi[standard]", "python-multipart", "onnxruntime-gpu[cuda,cudnn]", "opencv-python-headless", "numpy")
         .add_local_dir(str(REPO_ROOT / "packages" / "app" / "public" / "models"), remote_path="/models", copy=True)
         .add_local_dir(str(REPO_ROOT / "native" / "ios" / "Core"), remote_path="/src/native/ios/Core", copy=True)
         .add_local_dir(str(REPO_ROOT / "packages" / "cfop"), remote_path="/src/packages/cfop", copy=True)
@@ -470,6 +480,8 @@ if modal is not None:
             return _SESSIONS[0], _SESSIONS[1], 0.0
         import onnxruntime as ort
 
+        if hasattr(ort, "preload_dlls"):
+            ort.preload_dlls(cuda=True, cudnn=True)
         t0 = time.perf_counter()
         bbox_path = MODELS_DIR / BBOX_FILE
         pose_path = MODELS_DIR / POSE_FILE
