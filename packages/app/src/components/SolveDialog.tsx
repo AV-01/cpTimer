@@ -411,7 +411,7 @@ export function SolveDialog(props: Props) {
                 {props.onReconstruct && <>
                   <span className="muted">
                     {props.cloudVision
-                      ? 'Cloud GPU (Modal) is enabled: the clip uploads to your endpoint for T4 inference + CFOP analysis and is deleted immediately after processing.'
+                      ? 'Cloud GPU is enabled: the clip is trimmed and downscaled to 720p on this device before upload, then deleted immediately after processing.'
                       : 'Runs on this device. WebGPU is used when available; otherwise reconstruction falls back to slower CPU WASM. Verified model weights are cached on this device after their first direct download from the original public source; the recording stays here.'}
                   </span>
                 </>}

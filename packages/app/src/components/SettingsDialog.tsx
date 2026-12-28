@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, videoUsage } from '../data/db.js';
 import { DEFAULT_APPEARANCE_CUBE } from '../cube/appearance.js';
-import { DEFAULT_SETTINGS, type OrientationColour, type Settings } from '../data/settings.js';
+import { DEFAULT_CLOUD_VISION_ENDPOINT, DEFAULT_SETTINGS, type OrientationColour, type Settings } from '../data/settings.js';
 import { APP_VERSION } from '../version.js';
 import { FEATURES, type FeatureId } from '../features.js';
 import { PANEL_NAMES } from '../layout/model.js';
@@ -518,16 +518,16 @@ export function SettingsDialog({ open, tab, onTab, onClose, settings, onChange, 
                 />
               </Row>
               <Row
-                label="Cloud GPU (Modal)"
-                hint="Explicit opt-in: sends solve clips to your Modal endpoint for NVIDIA T4 vision + CFOP analysis instead of slow browser WebGPU. Clips are deleted immediately after processing. Off by default (local only)."
+                label="Cloud GPU"
+                hint="Uses the hosted NVIDIA T4 service for fast vision + CFOP analysis instead of slow browser WebGPU. Your clip is trimmed and downscaled to 720p on this device before upload and deleted immediately after processing. Turn off to run locally on-device."
               >
                 <Toggle
-                  label="Use cloud GPU (Modal)"
-                  checked={settings.cloudVision?.enabled === true}
+                  label="Use cloud GPU"
+                  checked={settings.cloudVision?.enabled ?? true}
                   onChange={(enabled) =>
                     onChange({
                       cloudVision: {
-                        endpoint: settings.cloudVision?.endpoint ?? '',
+                        endpoint: settings.cloudVision?.endpoint || DEFAULT_CLOUD_VISION_ENDPOINT,
                         ...(settings.cloudVision?.token ? { token: settings.cloudVision.token } : {}),
                         enabled,
                       },
@@ -535,50 +535,14 @@ export function SettingsDialog({ open, tab, onTab, onClose, settings, onChange, 
                   }
                 />
               </Row>
-              <Row label="Modal endpoint URL" hint="Paste the URL printed by `modal deploy cloud/modal_app.py`.">
-                <input
-                  type="url"
-                  className="text-input"
-                  placeholder="https://your-user--cptimer-vision-api-api.modal.run"
-                  aria-label="Modal endpoint URL"
-                  value={settings.cloudVision?.endpoint ?? ''}
-                  onChange={(e) =>
-                    onChange({
-                      cloudVision: {
-                        enabled: settings.cloudVision?.enabled === true,
-                        endpoint: e.target.value,
-                        ...(settings.cloudVision?.token ? { token: settings.cloudVision.token } : {}),
-                      },
-                    })
-                  }
-                />
-              </Row>
-              <Row label="API token (optional)" hint="Required only if you configured CPTIMER_API_TOKEN as a Modal secret.">
-                <input
-                  type="password"
-                  className="text-input"
-                  placeholder="Bearer token"
-                  aria-label="Cloud API token"
-                  value={settings.cloudVision?.token ?? ''}
-                  onChange={(e) =>
-                    onChange({
-                      cloudVision: {
-                        enabled: settings.cloudVision?.enabled === true,
-                        endpoint: settings.cloudVision?.endpoint ?? '',
-                        ...(e.target.value ? { token: e.target.value } : {}),
-                      },
-                    })
-                  }
-                />
-              </Row>
-              <Row label="Test cloud endpoint" hint="Checks GET /health on your configured Modal endpoint.">
+              <Row label="Test cloud connection" hint="Checks that the hosted vision & CFOP service is reachable.">
                 <button
                   type="button"
-                  disabled={cloudChecking || !(settings.cloudVision?.endpoint?.trim())}
+                  disabled={cloudChecking}
                   onClick={async () => {
                     setCloudChecking(true);
                     setCloudReport(null);
-                    const result = await checkCloudHealth(settings.cloudVision?.endpoint ?? '', settings.cloudVision?.token);
+                    const result = await checkCloudHealth(settings.cloudVision?.endpoint || DEFAULT_CLOUD_VISION_ENDPOINT, settings.cloudVision?.token);
                     setCloudReport(
                       result.ok
                         ? `Connected · GPU: ${result.gpu ?? 'unknown'}${result.authRequired ? ' · Auth enabled' : ''}`

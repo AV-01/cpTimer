@@ -20,6 +20,9 @@ export type RunningDisplay = 'full' | 'tenths' | 'seconds' | 'label' | 'hidden';
 export type PreviewMode = '3D' | '2D';
 export type InputMode = 'timer' | 'typing' | 'virtual' | 'smartcube';
 
+/** Default hosted Modal GPU endpoint used when custom endpoints are hidden. */
+export const DEFAULT_CLOUD_VISION_ENDPOINT = 'https://av-01--cptimer-vision-api-api.us-east.modal.run';
+
 /** Opt-in remote Modal GPU endpoint running vision + CFOP analysis only. */
 export interface CloudVisionSettings {
   enabled: boolean;
@@ -108,6 +111,7 @@ export const DEFAULT_SETTINGS: Settings = {
   scrambleType: {},
   sounds: DEFAULT_SOUNDS,
   dayNight: { enabled: false, light: 'paper', dark: 'midnight' },
+  cloudVision: { enabled: true, endpoint: DEFAULT_CLOUD_VISION_ENDPOINT },
 };
 
 /** Merges stored settings over the defaults, so settings added later get their default. */
@@ -128,7 +132,9 @@ export const withDefaults = (stored: Partial<Settings> | undefined): Settings =>
   ...(stored?.cloudVision && typeof stored.cloudVision === 'object' && {
     cloudVision: {
       enabled: stored.cloudVision.enabled === true,
-      endpoint: typeof stored.cloudVision.endpoint === 'string' ? stored.cloudVision.endpoint.trim() : '',
+      endpoint: typeof stored.cloudVision.endpoint === 'string' && stored.cloudVision.endpoint.trim()
+        ? stored.cloudVision.endpoint.trim()
+        : DEFAULT_CLOUD_VISION_ENDPOINT,
       ...(typeof stored.cloudVision.token === 'string' && stored.cloudVision.token.trim()
         ? { token: stored.cloudVision.token.trim() } : {}),
     },

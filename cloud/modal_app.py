@@ -55,7 +55,8 @@ CPU_CORES = 0.5
 CPU_RAM_GIB = 1.0
 GPU_CORES = 0.5
 GPU_RAM_GIB = 2.0
-TAIL_WINDOW_S = 15
+TAIL_WINDOW_S = 5
+MAX_PACK_FRAMES = 1800
 
 RATE_CPU_CONTAINER_S = CPU_CORES * RATE_CPU_CORE_S + CPU_RAM_GIB * RATE_RAM_GIB_S
 RATE_GPU_CONTAINER_S = RATE_T4_GPU_S + GPU_CORES * RATE_CPU_CORE_S + GPU_RAM_GIB * RATE_RAM_GIB_S
@@ -224,6 +225,33 @@ def _estimate_cost(cpu_total_s: float, gpu_active_s: float) -> dict:
         "gpuSeconds": round(gpu_active_s, 3),
         "note": "Estimated from Modal Starter list rates (T4 $0.000150/s, CPU $0.0000131/core-s, RAM $0.00000222/GiB-s).",
     }
+
+
+def _unpack_frames_pack(data: bytes):
+    """Unpack client-trimmed binary JPEG frames: <I count, then count * (<dI t_ms, len + jpeg bytes)."""
+    if len(data) < 4:
+        raise ValueError("Invalid framesPack: truncated header.")
+    (count,) = struct.unpack_from("<I", data, 0)
+    if count == 0:
+        raise ValueError("Invalid framesPack: no frames.")
+    if count > MAX_PACK_FRAMES:
+        raise ValueError(f"Invalid framesPack: too many frames ({count} > {MAX_PACK_FRAMES}).")
+    offset = 4
+    frames = []
+    for _ in range(count):
+        if offset + 12 > len(data):
+            raise ValueError("Invalid framesPack: truncated frame header.")
+        t_ms, length = struct.unpack_from("<dI", data, offset)
+        offset += 12
+        if length == 0 or offset + length > len(data):
+            raise ValueError("Invalid framesPack: invalid frame length.")
+        if t_ms < 0 or t_ms != t_ms:
+            raise ValueError("Invalid framesPack: invalid timestamp.")
+        frames.append((float(t_ms), data[offset : offset + length]))
+        offset += length
+    if offset != len(data):
+        raise ValueError("Invalid framesPack: trailing bytes.")
+    return frames
 
 
 def _decode_frames_to_jpegs(raw_bytes: bytes, suffix: str, start_ms: float, stop_ms: float, sample_fps: float):
@@ -399,9 +427,11 @@ def create_fastapi_app(infer_remote):
             raise HTTPException(status_code=401, detail="Unauthorized.")
         t_total0 = time.perf_counter()
         form = await request.form()
+        frames_pack = form.get("framesPack")
         video = form.get("video")
-        if video is None or not hasattr(video, "read"):
-            raise HTTPException(status_code=400, detail="Missing video file field.")
+        use_pack = frames_pack is not None and hasattr(frames_pack, "read")
+        if not use_pack and (video is None or not hasattr(video, "read")):
+            raise HTTPException(status_code=400, detail="Missing framesPack or video file field.")
         scramble = str(form.get("scramble") or "")
         try:
             start_ms = float(form.get("startMs") or 0.0)
@@ -418,19 +448,24 @@ def create_fastapi_app(infer_remote):
         if not scramble.strip() or len(scramble) > 1024:
             raise HTTPException(status_code=400, detail="Invalid scramble.")
 
-        raw_bytes = await video.read()
+        upload_field = frames_pack if use_pack else video
+        raw_bytes = await upload_field.read()
         upload_read_ms = (time.perf_counter() - t_total0) * 1000.0
         upload_mb = len(raw_bytes) / (1024 * 1024)
         if not raw_bytes:
-            raise HTTPException(status_code=400, detail="Empty video upload.")
+            raise HTTPException(status_code=400, detail="Empty upload.")
         if len(raw_bytes) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="Video exceeds 64 MiB upload limit.")
+            raise HTTPException(status_code=413, detail="Upload exceeds 64 MiB limit.")
 
-        # 1. Decode frames on the cheap CPU container (no GPU held during upload/decode!).
-        suffix = Path(getattr(video, "filename", None) or "solve.webm").suffix or ".webm"
+        # 1. Extract JPEG frames on the cheap CPU container (or unpack pre-trimmed client frames).
         t_dec0 = time.perf_counter()
         try:
-            frames, frames_decoded = _decode_frames_to_jpegs(raw_bytes, suffix, start_ms, stop_ms, sample_fps)
+            if use_pack:
+                frames = _unpack_frames_pack(raw_bytes)
+                frames_decoded = len(frames)
+            else:
+                suffix = Path(getattr(video, "filename", None) or "solve.webm").suffix or ".webm"
+                frames, frames_decoded = _decode_frames_to_jpegs(raw_bytes, suffix, start_ms, stop_ms, sample_fps)
         except ValueError as err:
             raise HTTPException(status_code=400, detail=str(err)) from err
         finally:
@@ -493,7 +528,7 @@ def create_fastapi_app(infer_remote):
         cost = _estimate_cost(cpu_total_s, gpu_exec_s)
 
         print(
-            f"reconstruct: solved={decoded.get('solved')} reason={decoded.get('reason')} "
+            f"reconstruct: mode={'pack' if use_pack else 'video'} solved={decoded.get('solved')} reason={decoded.get('reason')} "
             f"size={upload_mb:.2f}MiB read={upload_read_ms:.0f}ms decode={decode_ms:.0f}ms "
             f"gpuWall={gpu_wall_ms:.0f}ms gpuExec={gpu_exec_s*1000:.0f}ms infer={inference_ms:.0f}ms "
             f"load={model_load_ms:.0f}ms solve={solve_ms:.0f}ms cfop={cfop_ms:.0f}ms "

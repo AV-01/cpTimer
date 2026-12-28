@@ -10,6 +10,7 @@ import type { Penalty } from '@cube/timer';
 import { db, loadSettings } from '../data/db.js';
 import type { OrientationColour } from '../data/settings.js';
 import { activeCloudConfig, normaliseCloudPenalty, reconstructOnCloud, type CloudCostEstimate } from './cloud-client.js';
+import { extractCloudFramesPack } from './cloud-frames.js';
 import type { DecodeReply, DecodeRequest } from './decode.worker.js';
 import { FINISH_GRACE_MS, finishPenaltyPatch } from './finish-penalty.js';
 import { cameraBoxTrack } from '../share/follow.js';
@@ -22,7 +23,7 @@ export type ReconstructBackend = 'webgpu' | 'wasm' | 'cloud';
 
 export type ReconstructStatus =
   | { stage: 'idle' }
-  | { stage: 'reading'; solveId: string; fraction: number; queued: number; backend?: ReconstructBackend; backendError?: string }
+  | { stage: 'reading'; solveId: string; fraction: number; queued: number; backend?: ReconstructBackend; backendError?: string; cloudStep?: 'preparing' | 'uploading' }
   | { stage: 'downloading'; solveId: string; modelName: string; fraction: number; attempt: number; queued: number }
   | { stage: 'loading-models'; solveId: string; modelName: string; fraction: number; queued: number }
   | { stage: 'decoding'; solveId: string; queued: number; backend?: ReconstructBackend; backendError?: string; thorough?: boolean }
@@ -102,15 +103,42 @@ export function useVideoReconstruct(): VideoReconstruct {
         const cloud = activeCloudConfig(loadedSettings.cloudVision);
         if (cloud) {
           backend = 'cloud';
-          setStatus({ stage: 'reading', solveId: job.solveId, fraction: 0, queued, backend: 'cloud' });
+          setStatus({ stage: 'reading', solveId: job.solveId, fraction: 0, queued, backend: 'cloud', cloudStep: 'preparing' });
           const orient = loadedSettings.solvingOrientation;
           const topFace = orient ? FACE_OF[orient.top] : 'D';
           const frontFace = orient ? FACE_OF[orient.front] : 'B';
           let lastCloudTick = 0;
+          const prepStartedAt = performance.now();
+          let framesPack: Blob | undefined;
+          let packedFrames: number | undefined;
+          try {
+            const packed = await extractCloudFramesPack(
+              video.blob,
+              Math.max(0, startMs - 350),
+              Math.min(video.markers.durationMs, stopMs + FINISH_GRACE_MS),
+              (fraction) => {
+                if (!alive.current) return;
+                const now = Date.now();
+                if (now - lastCloudTick >= 150 || fraction >= 1) {
+                  lastCloudTick = now;
+                  setStatus({ stage: 'reading', solveId: job.solveId, fraction, queued, backend: 'cloud', cloudStep: 'preparing' });
+                }
+              },
+            );
+            framesPack = packed.blob;
+            packedFrames = packed.frameCount;
+          } catch (err) {
+            console.warn('Cloud GPU client trim/downscale failed; falling back to raw video upload.', err);
+          }
+          const prepMs = Math.round(performance.now() - prepStartedAt);
+          if (alive.current) {
+            setStatus({ stage: 'reading', solveId: job.solveId, fraction: 0, queued, backend: 'cloud', cloudStep: 'uploading' });
+          }
+          lastCloudTick = 0;
           const cloudRes = await reconstructOnCloud({
             endpoint: cloud.endpoint,
             token: cloud.token,
-            video: video.blob,
+            ...(framesPack ? { framesPack } : { video: video.blob }),
             scramble: job.scramble,
             startMs,
             stopMs,
@@ -121,9 +149,9 @@ export function useVideoReconstruct(): VideoReconstruct {
               const now = Date.now();
               if (phase === 'processing') {
                 setStatus({ stage: 'decoding', solveId: job.solveId, queued, backend: 'cloud' });
-              } else if (now - lastCloudTick >= 200 || uploadFraction >= 1) {
+              } else if (now - lastCloudTick >= 150 || uploadFraction >= 1) {
                 lastCloudTick = now;
-                setStatus({ stage: 'reading', solveId: job.solveId, fraction: uploadFraction, queued, backend: 'cloud' });
+                setStatus({ stage: 'reading', solveId: job.solveId, fraction: uploadFraction, queued, backend: 'cloud', cloudStep: 'uploading' });
               }
             },
           });
@@ -134,6 +162,11 @@ export function useVideoReconstruct(): VideoReconstruct {
           cloudTotal = cloudRes.totalFrames;
           if (cloudRes.cost || cloudRes.timings) {
             console.info('Cloud GPU reconstruction:', {
+              mode: framesPack ? 'framesPack' : 'video',
+              prepMs,
+              packedFrames,
+              uploadMb: framesPack ? Number((framesPack.size / (1024 * 1024)).toFixed(2)) : Number((video.blob.size / (1024 * 1024)).toFixed(2)),
+              rawVideoMb: Number((video.blob.size / (1024 * 1024)).toFixed(2)),
               solved: cloudRes.solved,
               reason: cloudRes.reason,
               fittedFrames: cloudRes.fittedFrames,
@@ -350,7 +383,9 @@ const costText = (c?: CloudCostEstimate, fitted?: number, total?: number) => {
 export function reconstructNote(s: ReconstructStatus): string | null {
   switch (s.stage) {
     case 'reading': return s.backend === 'cloud'
-      ? `Uploading video (Cloud GPU)${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`
+      ? s.cloudStep === 'preparing'
+        ? `Trimming & downscaling clip…${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : ''}`
+        : `Uploading clip (Cloud GPU)${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`
       : `Reading video${backendTag(s, true)}${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`;
     case 'downloading': return `Downloading ${s.modelName} (${s.attempt}/3)…${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : ''}`;
     case 'loading-models': return `Loading verified ${s.modelName}…`;
@@ -381,7 +416,10 @@ export function reconstructProgress(r: Pick<VideoReconstruct, 'status' | 'queued
     return s.modelName.includes('bbox') ? 0.1 : 0.2;
   }
   if (s.stage === 'reading' && s.solveId === solveId) {
-    return s.backend === 'cloud' ? 0.75 * s.fraction : 0.2 + 0.65 * s.fraction;
+    if (s.backend === 'cloud') {
+      return s.cloudStep === 'preparing' ? 0.25 * s.fraction : 0.25 + 0.55 * s.fraction;
+    }
+    return 0.2 + 0.65 * s.fraction;
   }
   if (s.stage === 'decoding' && s.solveId === solveId) return 0.9;
   return r.queued.includes(solveId) ? 0 : null;

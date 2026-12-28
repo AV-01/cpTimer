@@ -91,7 +91,8 @@ export async function checkCloudHealth(endpoint: string, token?: string): Promis
 export async function reconstructOnCloud(params: {
   endpoint: string;
   token?: string;
-  video: Blob;
+  video?: Blob;
+  framesPack?: Blob;
   scramble: string;
   startMs: number;
   stopMs: number;
@@ -103,9 +104,14 @@ export async function reconstructOnCloud(params: {
 }): Promise<CloudReconstructResponse> {
   const base = normaliseCloudEndpoint(params.endpoint);
   if (!base) throw new Error('Invalid cloud GPU endpoint URL.');
-  const ext = params.video.type.includes('mp4') ? 'mp4' : 'webm';
+  if (!params.framesPack && !params.video) throw new Error('Missing video or framesPack payload.');
   const form = new FormData();
-  form.append('video', params.video, `solve.${ext}`);
+  if (params.framesPack) {
+    form.append('framesPack', params.framesPack, 'frames.bin');
+  } else if (params.video) {
+    const ext = params.video.type.includes('mp4') ? 'mp4' : 'webm';
+    form.append('video', params.video, `solve.${ext}`);
+  }
   form.append('scramble', params.scramble);
   form.append('startMs', String(params.startMs));
   form.append('stopMs', String(params.stopMs));
