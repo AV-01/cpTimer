@@ -178,3 +178,28 @@
 .pov-setup-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .pov-setup-controls output { margin-right: auto; }
 .pov-calibration-dialog .pov-live-stage { grid-template-columns: minmax(0, 1fr); }
+
+.solve-recon-progress {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.solve-recon-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #50bfe3);
+  transition: width 180ms ease;
+}
+
+.solve-recon-bar.indeterminate {
+  width: 40%;
+  animation: solve-recon-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes solve-recon-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}

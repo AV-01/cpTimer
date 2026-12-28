@@ -1176,6 +1176,7 @@ function Workspace({ settings, update, sessions, session }: WorkspaceProps) {
         onReconstruct={opened && event === '333' && opened.scramble ? () => videoRecon.enqueue(opened.id, opened.scramble) : null}
         reconstructNote={opened && videoRecon.status.stage !== 'idle' && videoRecon.status.solveId === opened.id ? reconstructNote(videoRecon.status) : null}
         reconstructBusy={videoRecon.status.stage === 'reading' || videoRecon.status.stage === 'downloading' || videoRecon.status.stage === 'loading-models' || videoRecon.status.stage === 'decoding'}
+        reconstructProgress={opened ? reconstructProgress(videoRecon, opened.id) : null}
         onPrevious={openSolve > 0 ? () => setOpenSolve(openSolve - 1) : null}
         onNext={openSolve >= 0 && openSolve < solves.length - 1 ? () => setOpenSolve(openSolve + 1) : null}
         stepAverages={sessionSteps}

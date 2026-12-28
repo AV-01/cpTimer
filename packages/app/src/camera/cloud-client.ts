@@ -1,10 +1,24 @@
 import type { Penalty } from '@cube/timer';
 import type { CloudVisionSettings } from '../data/settings.js';
 
+export interface CloudCostEstimate {
+  activeCpuUsd: number;
+  activeGpuUsd: number;
+  activeTotalUsd: number;
+  withScaledownTailUsd: number;
+  tailWindowS: number;
+  cpuSeconds: number;
+  gpuSeconds: number;
+  note?: string;
+}
+
 export interface CloudTimings {
+  uploadMb?: number;
+  uploadReadMs?: number;
   modelLoadMs: number;
   decodeMs: number;
   inferenceMs: number;
+  gpuWallMs?: number;
   solveMs: number;
   cfopMs: number;
   totalMs: number;
@@ -31,6 +45,7 @@ export interface CloudReconstructResponse {
   report?: CloudReport | null;
   cfop?: unknown;
   timings?: CloudTimings;
+  cost?: CloudCostEstimate;
 }
 
 /** Accepts https:// URLs or loopback http:// (for local testing), trimming trailing slashes. */
@@ -84,6 +99,7 @@ export async function reconstructOnCloud(params: {
   frontFace?: string;
   sampleFps?: number;
   twoLook?: boolean;
+  onPhase?: (phase: 'uploading' | 'processing', uploadFraction: number) => void;
 }): Promise<CloudReconstructResponse> {
   const base = normaliseCloudEndpoint(params.endpoint);
   if (!base) throw new Error('Invalid cloud GPU endpoint URL.');
@@ -99,21 +115,36 @@ export async function reconstructOnCloud(params: {
   form.append('analyzeCfop', 'true');
   form.append('twoLook', params.twoLook ? 'true' : 'false');
 
-  const res = await fetch(`${base}/v1/reconstruct`, {
-    method: 'POST',
-    headers: authHeaders(params.token),
-    body: form,
-    signal: AbortSignal.timeout(120_000),
+  return new Promise<CloudReconstructResponse>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${base}/v1/reconstruct`);
+    xhr.timeout = 180_000;
+    if (params.token) xhr.setRequestHeader('Authorization', `Bearer ${params.token}`);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const fraction = Math.min(1, event.loaded / event.total);
+        params.onPhase?.(fraction >= 1 ? 'processing' : 'uploading', fraction);
+      }
+    };
+    xhr.upload.onload = () => params.onPhase?.('processing', 1);
+    xhr.onerror = () => reject(new Error('Network error uploading to cloud GPU.'));
+    xhr.ontimeout = () => reject(new Error('Cloud GPU request timed out after 180 s.'));
+    xhr.onload = () => {
+      let body: CloudReconstructResponse & { detail?: string; error?: string } | null = null;
+      try { body = JSON.parse(xhr.responseText); } catch { /* handled below */ }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(body?.detail ?? body?.error ?? `Cloud GPU returned HTTP ${xhr.status}.`));
+        return;
+      }
+      if (!body) {
+        reject(new Error('Cloud GPU returned an invalid response.'));
+        return;
+      }
+      resolve(body);
+    };
+    params.onPhase?.('uploading', 0);
+    xhr.send(form);
   });
-  if (!res.ok) {
-    let detail = `Cloud GPU returned HTTP ${res.status}.`;
-    try {
-      const errBody = (await res.json()) as { detail?: string; error?: string };
-      detail = errBody.detail ?? errBody.error ?? detail;
-    } catch { /* ignore body parse failure */ }
-    throw new Error(detail);
-  }
-  return (await res.json()) as CloudReconstructResponse;
 }
 
 export function normaliseCloudPenalty(raw: string | null | undefined): Penalty | null {

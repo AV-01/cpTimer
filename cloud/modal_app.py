@@ -1,17 +1,15 @@
-"""Deployable Modal GPU service for cpTimer — Vision + CFOP Analysis Engine only.
+"""Deployable Modal service for cpTimer — Split CPU gateway + T4 GPU vision engine.
+
+Cost architecture:
+  - `api` (CPU-only, 0.5 core, 1 GiB RAM): handles HTTP upload, OpenCV decode,
+    C++17 observation fitting/decoding (`cptimer_cloud`), and C++17 CFOP review (`cfop`).
+    NEVER holds a GPU open during slow mobile uploads or C++ search.
+  - `GpuVision` (NVIDIA T4, 0.5 core, 2 GiB RAM, scaledown_window=15): runs ONLY
+    `cube-bbox-640.fp16.onnx` and `cube-pose-256.fp16.onnx` on CUDA for ~1-4 s/solve,
+    then scales down to $0 idle.
 
 Deploy:
-    pip install modal
-    modal setup
     modal deploy cloud/modal_app.py
-
-Optional secrets (create via `modal secret create cptimer-cloud ...`):
-    CPTIMER_API_TOKEN       — Require `Authorization: Bearer <token>` on POST endpoints
-    CPTIMER_ALLOWED_ORIGINS — Comma-separated CORS origins (default: *)
-
-Only vision inference (CUDA T4), C++17 observation fitting/decoding, and the
-C++17 CFOP decision engine run here. Uploaded video clips are stored only in
-an ephemeral temp file and deleted immediately after decoding.
 """
 
 import hashlib
@@ -23,6 +21,12 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+
+try:
+    from fastapi import FastAPI, HTTPException, Request
+    from fastapi.middleware.cors import CORSMiddleware
+except ImportError:
+    FastAPI = HTTPException = Request = CORSMiddleware = None
 
 MODELS_DIR = Path("/models")
 CLOUD_BIN = Path("/opt/cptimer/cptimer_cloud")
@@ -42,11 +46,19 @@ BBOX_MAX_KEEP = 20
 POSE_CROP_PAD = 0.26
 VALID_FACES = set("URFDLB")
 
-try:
-    from fastapi import FastAPI, HTTPException, Request
-    from fastapi.middleware.cors import CORSMiddleware
-except ImportError:
-    FastAPI = HTTPException = Request = CORSMiddleware = None
+# Modal Starter published list rates (USD per second).
+RATE_T4_GPU_S = 0.000150
+RATE_CPU_CORE_S = 0.0000131
+RATE_RAM_GIB_S = 0.00000222
+
+CPU_CORES = 0.5
+CPU_RAM_GIB = 1.0
+GPU_CORES = 0.5
+GPU_RAM_GIB = 2.0
+TAIL_WINDOW_S = 15
+
+RATE_CPU_CONTAINER_S = CPU_CORES * RATE_CPU_CORE_S + CPU_RAM_GIB * RATE_RAM_GIB_S
+RATE_GPU_CONTAINER_S = RATE_T4_GPU_S + GPU_CORES * RATE_CPU_CORE_S + GPU_RAM_GIB * RATE_RAM_GIB_S
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -57,7 +69,6 @@ def _round_even(v: float) -> int:
 
 
 def _letterbox_rgb(rgb, edge: int):
-    """OpenCV-compatible RGB letterbox matching packages/vision/src/model-image.ts."""
     import cv2
     import numpy as np
 
@@ -177,8 +188,7 @@ def _check_auth(authorization: str | None) -> bool:
         return True
     if not authorization or not authorization.startswith("Bearer "):
         return False
-    supplied = authorization[7:].strip()
-    return hmac.compare_digest(supplied, expected)
+    return hmac.compare_digest(authorization[7:].strip(), expected)
 
 
 def _run_cfop(state: str, moves: str, cross: str, two_look: bool) -> dict:
@@ -197,12 +207,147 @@ def _run_cfop(state: str, moves: str, cross: str, two_look: bool) -> dict:
     return json.loads(proc.stdout)
 
 
-def create_fastapi_app(get_sessions):
-    """Build the FastAPI app (importable locally without Modal)."""
+def _estimate_cost(cpu_total_s: float, gpu_active_s: float) -> dict:
+    active_cpu_usd = cpu_total_s * RATE_CPU_CONTAINER_S
+    active_gpu_usd = gpu_active_s * RATE_GPU_CONTAINER_S
+    active_total_usd = active_cpu_usd + active_gpu_usd
+    # Upper-bound if this solve triggers a cold container with no follow-up solves.
+    tail_rate = RATE_CPU_CONTAINER_S + (RATE_GPU_CONTAINER_S if gpu_active_s > 0 else 0.0)
+    tail_usd = TAIL_WINDOW_S * tail_rate
+    return {
+        "activeCpuUsd": round(active_cpu_usd, 6),
+        "activeGpuUsd": round(active_gpu_usd, 6),
+        "activeTotalUsd": round(active_total_usd, 6),
+        "withScaledownTailUsd": round(active_total_usd + tail_usd, 6),
+        "tailWindowS": TAIL_WINDOW_S,
+        "cpuSeconds": round(cpu_total_s, 3),
+        "gpuSeconds": round(gpu_active_s, 3),
+        "note": "Estimated from Modal Starter list rates (T4 $0.000150/s, CPU $0.0000131/core-s, RAM $0.00000222/GiB-s).",
+    }
+
+
+def _decode_frames_to_jpegs(raw_bytes: bytes, suffix: str, start_ms: float, stop_ms: float, sample_fps: float):
+    """Run on the cheap CPU gateway: extract <=720px solve-window frames as JPEG bytes."""
+    import cv2
+
+    window_start = max(0.0, start_ms - 350.0)
+    window_end = stop_ms + 1000.0 if stop_ms > 0 else 1e12
+    clamped_fps = min(30.0, max(10.0, sample_fps))
+
+    frames = []
+    frames_decoded = 0
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
+        tmp.write(raw_bytes)
+        tmp.flush()
+        cap = cv2.VideoCapture(tmp.name)
+        if not cap.isOpened():
+            raise ValueError("Could not decode uploaded video.")
+        native_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        if not (1.0 <= native_fps <= 240.0):
+            native_fps = 30.0
+        step = max(1, round(native_fps / clamped_fps))
+
+        idx = 0
+        while True:
+            ok, frame_bgr = cap.read()
+            if not ok:
+                break
+            t_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+            if t_ms <= 0.0:
+                t_ms = (idx * 1000.0) / native_fps
+            idx += 1
+            frames_decoded += 1
+            if t_ms < window_start:
+                continue
+            if t_ms > window_end:
+                break
+            if (idx - 1) % step != 0:
+                continue
+            h, w = frame_bgr.shape[:2]
+            long_side = max(w, h)
+            if long_side > 720:
+                s = 720.0 / long_side
+                frame_bgr = cv2.resize(frame_bgr, (int(round(w * s)), int(round(h * s))), interpolation=cv2.INTER_AREA)
+            ok_enc, buf = cv2.imencode(".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            if ok_enc:
+                frames.append((float(t_ms), buf.tobytes()))
+        cap.release()
+    return frames, frames_decoded
+
+
+def _infer_frames_on_gpu(frames: list, bbox_sess, pose_sess):
+    """Run bbox (every 5th frame) + pose on CUDA T4, returning binary payload for cptimer_cloud."""
+    import cv2
+    import numpy as np
+
+    bbox_in = bbox_sess.get_inputs()[0].name
+    pose_in = pose_sess.get_inputs()[0].name
+    payload = bytearray(struct.pack("<I", len(frames)))
+    prev_box = None
+    frames_since_detect = 0
+    inference_ms = 0.0
+    decode_jpg_ms = 0.0
+
+    for i, (t_ms, jpg_bytes) in enumerate(frames):
+        td0 = time.perf_counter()
+        arr = np.frombuffer(jpg_bytes, dtype=np.uint8)
+        frame_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        decode_jpg_ms += (time.perf_counter() - td0) * 1000.0
+        if frame_bgr is None:
+            prev_box = None
+            payload.extend(struct.pack("<idi5d", i, t_ms, 0, 0.0, 0.0, 1.0, 0.0, 0.0))
+            continue
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+
+        detect = prev_box is None or frames_since_detect >= 4
+        chosen = prev_box
+        if detect:
+            det_in, det_t = _letterbox_rgb(rgb, 640)
+            ti0 = time.perf_counter()
+            det_out = bbox_sess.run(None, {bbox_in: det_in})[0]
+            inference_ms += (time.perf_counter() - ti0) * 1000.0
+            boxes = _read_cube_boxes(det_out, det_t)
+            chosen = _choose_box(boxes, prev_box)
+            frames_since_detect = 0
+        else:
+            frames_since_detect += 1
+
+        if chosen is None:
+            prev_box = None
+            payload.extend(struct.pack("<idi5d", i, t_ms, 0, 0.0, 0.0, 1.0, 0.0, 0.0))
+            continue
+
+        crop = _padded_crop(rgb, chosen)
+        if crop is None:
+            prev_box = None
+            payload.extend(struct.pack("<idi5d", i, t_ms, 0, 0.0, 0.0, 1.0, 0.0, 0.0))
+            continue
+
+        crop_rgb, (crop_x, crop_y) = crop
+        pose_in_tensor, (pose_scale, pad_x, pad_y, _, _) = _letterbox_rgb(crop_rgb, 256)
+        ti0 = time.perf_counter()
+        pose_out = np.asarray(pose_sess.run(None, {pose_in: pose_in_tensor})[0], dtype=np.float32)
+        inference_ms += (time.perf_counter() - ti0) * 1000.0
+        if pose_out.ndim == 3:
+            pose_out = pose_out[0]
+        if pose_out.shape[0] != 16:
+            prev_box = None
+            payload.extend(struct.pack("<idi5d", i, t_ms, 0, 0.0, 0.0, 1.0, 0.0, 0.0))
+            continue
+
+        anchors = int(pose_out.shape[1])
+        payload.extend(struct.pack("<idi5d", i, t_ms, anchors, crop_x, crop_y, pose_scale, pad_x, pad_y))
+        payload.extend(np.ascontiguousarray(pose_out, dtype=np.float32).tobytes())
+        prev_box = chosen
+
+    return bytes(payload), inference_ms, decode_jpg_ms
+
+
+def create_fastapi_app(infer_remote):
     origins_env = os.environ.get("CPTIMER_ALLOWED_ORIGINS", "*").strip()
     allowed_origins = ["*"] if origins_env == "*" else [o.strip() for o in origins_env.split(",") if o.strip()]
 
-    web = FastAPI(title="cpTimer Vision & Analysis Engine", version="1.0.0")
+    web = FastAPI(title="cpTimer Vision & Analysis Engine", version="2.0.0")
     web.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
@@ -215,13 +360,14 @@ def create_fastapi_app(get_sessions):
     def health():
         return {
             "ok": True,
-            "service": "cptimer-vision-analysis",
+            "service": "cptimer-vision-analysis-split",
             "gpu": os.environ.get("CPTIMER_MODAL_GPU", "T4"),
             "authRequired": bool(os.environ.get("CPTIMER_API_TOKEN", "").strip()),
         }
 
     @web.post("/v1/cfop")
     async def cfop_endpoint(request: Request):
+        t0 = time.perf_counter()
         if not _check_auth(request.headers.get("authorization")):
             raise HTTPException(status_code=401, detail="Unauthorized.")
         try:
@@ -237,162 +383,76 @@ def create_fastapi_app(get_sessions):
         if not isinstance(state, str) or not isinstance(moves, str) or not isinstance(cross, str):
             raise HTTPException(status_code=400, detail="Expected JSON with state, moves, cross, twoLook.")
         try:
-            return _run_cfop(state, moves, cross, two_look)
+            result = _run_cfop(state, moves, cross, two_look)
         except ValueError as err:
             raise HTTPException(status_code=400, detail=str(err)) from err
         except subprocess.TimeoutExpired as err:
             raise HTTPException(status_code=422, detail="CFOP review timed out.") from err
         except Exception as err:
             raise HTTPException(status_code=422, detail=str(err)) from err
+        result["cost"] = _estimate_cost(time.perf_counter() - t0, 0.0)
+        return result
 
     @web.post("/v1/reconstruct")
     async def reconstruct_endpoint(request: Request):
-        import cv2
-        import numpy as np
-
         if not _check_auth(request.headers.get("authorization")):
             raise HTTPException(status_code=401, detail="Unauthorized.")
+        t_total0 = time.perf_counter()
         form = await request.form()
         video = form.get("video")
         if video is None or not hasattr(video, "read"):
             raise HTTPException(status_code=400, detail="Missing video file field.")
         scramble = str(form.get("scramble") or "")
         try:
-            startMs = float(form.get("startMs") or 0.0)
-            stopMs = float(form.get("stopMs") or 0.0)
-            sampleFps = float(form.get("sampleFps") or 20.0)
+            start_ms = float(form.get("startMs") or 0.0)
+            stop_ms = float(form.get("stopMs") or 0.0)
+            sample_fps = float(form.get("sampleFps") or 20.0)
         except ValueError as err:
             raise HTTPException(status_code=400, detail="Invalid numeric parameter.") from err
-        topFace = str(form.get("topFace") or "D")
-        frontFace = str(form.get("frontFace") or "B")
-        analyzeCfop = str(form.get("analyzeCfop") or "true").lower() not in ("0", "false", "no")
-        twoLook = str(form.get("twoLook") or "false").lower() in ("1", "true", "yes")
-        if topFace not in VALID_FACES or frontFace not in VALID_FACES:
+        top_face = str(form.get("topFace") or "D")
+        front_face = str(form.get("frontFace") or "B")
+        analyze_cfop = str(form.get("analyzeCfop") or "true").lower() not in ("0", "false", "no")
+        two_look = str(form.get("twoLook") or "false").lower() in ("1", "true", "yes")
+        if top_face not in VALID_FACES or front_face not in VALID_FACES:
             raise HTTPException(status_code=400, detail="Invalid topFace or frontFace.")
         if not scramble.strip() or len(scramble) > 1024:
             raise HTTPException(status_code=400, detail="Invalid scramble.")
 
-        t_total0 = time.perf_counter()
         raw_bytes = await video.read()
+        upload_read_ms = (time.perf_counter() - t_total0) * 1000.0
+        upload_mb = len(raw_bytes) / (1024 * 1024)
         if not raw_bytes:
             raise HTTPException(status_code=400, detail="Empty video upload.")
         if len(raw_bytes) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Video exceeds 64 MiB upload limit.")
 
-        bbox_sess, pose_sess, model_load_ms = get_sessions()
-        bbox_in = bbox_sess.get_inputs()[0].name
-        pose_in = pose_sess.get_inputs()[0].name
-
-        window_start = max(0.0, startMs - 350.0)
-        window_end = stopMs + 1000.0 if stopMs > 0 else 1e12
-        clamped_fps = min(30.0, max(10.0, sampleFps))
-
-        decode_ms = 0.0
-        inference_ms = 0.0
-        frames_decoded = 0
-        frames_sampled = 0
-        payload = bytearray(struct.pack("<I", 0))
-        prev_box = None
-        frames_since_detect = 0
-
-        # Ephemeral temp file deleted immediately on context exit.
-        suffix = Path(video.filename or "solve.webm").suffix or ".webm"
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
-            tmp.write(raw_bytes)
-            tmp.flush()
+        # 1. Decode frames on the cheap CPU container (no GPU held during upload/decode!).
+        suffix = Path(getattr(video, "filename", None) or "solve.webm").suffix or ".webm"
+        t_dec0 = time.perf_counter()
+        try:
+            frames, frames_decoded = _decode_frames_to_jpegs(raw_bytes, suffix, start_ms, stop_ms, sample_fps)
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err)) from err
+        finally:
             del raw_bytes
-            cap = cv2.VideoCapture(tmp.name)
-            if not cap.isOpened():
-                raise HTTPException(status_code=400, detail="Could not decode uploaded video.")
-            native_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            if not (1.0 <= native_fps <= 240.0):
-                native_fps = 30.0
-            step = max(1, round(native_fps / clamped_fps))
+        decode_ms = (time.perf_counter() - t_dec0) * 1000.0
 
-            idx = 0
-            while True:
-                td0 = time.perf_counter()
-                ok, frame_bgr = cap.read()
-                decode_ms += (time.perf_counter() - td0) * 1000.0
-                if not ok:
-                    break
-                t_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-                if t_ms <= 0.0:
-                    t_ms = (idx * 1000.0) / native_fps
-                idx += 1
-                frames_decoded += 1
-                if t_ms < window_start:
-                    continue
-                if t_ms > window_end:
-                    break
-                if (idx - 1) % step != 0:
-                    continue
+        # 2. Call the T4 GPU worker ONLY for ONNX bbox+pose inference!
+        t_gpu0 = time.perf_counter()
+        gpu_res = infer_remote(frames)
+        gpu_wall_ms = (time.perf_counter() - t_gpu0) * 1000.0
+        payload = gpu_res["payload"]
+        inference_ms = float(gpu_res["inferenceMs"])
+        model_load_ms = float(gpu_res["modelLoadMs"])
+        providers = gpu_res["providers"]
+        gpu_exec_s = (float(gpu_res["gpuExecMs"]) + model_load_ms) / 1000.0
 
-                # Cap long side to 720 px for parity with browser preprocessing.
-                h, w = frame_bgr.shape[:2]
-                long_side = max(w, h)
-                if long_side > 720:
-                    s = 720.0 / long_side
-                    frame_bgr = cv2.resize(frame_bgr, (int(round(w * s)), int(round(h * s))), interpolation=cv2.INTER_AREA)
-                rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-
-                detect = prev_box is None or frames_since_detect >= 4
-                chosen = prev_box
-                if detect:
-                    det_in, det_t = _letterbox_rgb(rgb, 640)
-                    ti0 = time.perf_counter()
-                    det_out = bbox_sess.run(None, {bbox_in: det_in})[0]
-                    inference_ms += (time.perf_counter() - ti0) * 1000.0
-                    boxes = _read_cube_boxes(det_out, det_t)
-                    chosen = _choose_box(boxes, prev_box)
-                    frames_since_detect = 0
-                else:
-                    frames_since_detect += 1
-
-                if chosen is None:
-                    prev_box = None
-                    payload.extend(struct.pack("<idi5d", frames_sampled, float(t_ms), 0, 0.0, 0.0, 1.0, 0.0, 0.0))
-                    frames_sampled += 1
-                    continue
-
-                crop = _padded_crop(rgb, chosen)
-                if crop is None:
-                    prev_box = None
-                    payload.extend(struct.pack("<idi5d", frames_sampled, float(t_ms), 0, 0.0, 0.0, 1.0, 0.0, 0.0))
-                    frames_sampled += 1
-                    continue
-
-                crop_rgb, (crop_x, crop_y) = crop
-                pose_in_tensor, (pose_scale, pad_x, pad_y, _, _) = _letterbox_rgb(crop_rgb, 256)
-                ti0 = time.perf_counter()
-                pose_out = np.asarray(pose_sess.run(None, {pose_in: pose_in_tensor})[0], dtype=np.float32)
-                inference_ms += (time.perf_counter() - ti0) * 1000.0
-                if pose_out.ndim == 3:
-                    pose_out = pose_out[0]
-                if pose_out.shape[0] != 16:
-                    prev_box = None
-                    payload.extend(struct.pack("<idi5d", frames_sampled, float(t_ms), 0, 0.0, 0.0, 1.0, 0.0, 0.0))
-                    frames_sampled += 1
-                    continue
-
-                anchors = int(pose_out.shape[1])
-                payload.extend(
-                    struct.pack("<idi5d", frames_sampled, float(t_ms), anchors, crop_x, crop_y, pose_scale, pad_x, pad_y)
-                )
-                payload.extend(np.ascontiguousarray(pose_out, dtype=np.float32).tobytes())
-                prev_box = chosen
-                frames_sampled += 1
-            cap.release()
-
-        struct.pack_into("<I", payload, 0, frames_sampled)
-        relative_stop = max(0.0, stopMs - window_start) if stopMs > 0 else 0.0
-        cli_stop = float(stopMs) if stopMs > 0 else float(window_end if window_end < 1e11 else 0.0)
-        _ = relative_stop
-
+        # 3. Run C++17 fitter + legal-move decoder on the cheap CPU container.
+        cli_stop = float(stop_ms) if stop_ms > 0 else 0.0
         t_solve0 = time.perf_counter()
         proc = subprocess.run(
-            [str(CLOUD_BIN), scramble.strip(), f"{cli_stop:.3f}", topFace, frontFace, "80"],
-            input=bytes(payload),
+            [str(CLOUD_BIN), scramble.strip(), f"{cli_stop:.3f}", top_face, front_face, "80"],
+            input=payload,
             capture_output=True,
             timeout=45,
             check=False,
@@ -402,15 +462,15 @@ def create_fastapi_app(get_sessions):
             raise HTTPException(status_code=500, detail="Native reconstruction process failed.")
         decoded = json.loads(proc.stdout.decode("utf-8"))
 
+        # 4. Run C++17 CFOP decision review on CPU.
         cfop_result = None
         cfop_ms = 0.0
         report = decoded.get("report")
-        if analyzeCfop and decoded.get("solved") and report and report.get("states") and report.get("moves"):
+        if analyze_cfop and decoded.get("solved") and report and report.get("states") and report.get("moves"):
             t_c0 = time.perf_counter()
             try:
                 start_state = report["states"][0]
                 move_alg = " ".join(m["move"] for m in report["moves"])
-                # Infer cross face from the native coach phase when available (e.g. D=yellow, U=white).
                 color_to_face = {"white": "U", "yellow": "D", "green": "F", "blue": "B", "red": "R", "orange": "L"}
                 cross_face = "D"
                 for ph in report.get("phases", []):
@@ -423,25 +483,41 @@ def create_fastapi_app(get_sessions):
                         if cn.lower() in color_to_face:
                             cross_face = color_to_face[cn.lower()]
                             break
-                cfop_result = _run_cfop(start_state, move_alg, cross_face, twoLook)
+                cfop_result = _run_cfop(start_state, move_alg, cross_face, two_look)
             except Exception:
                 cfop_result = None
             cfop_ms = (time.perf_counter() - t_c0) * 1000.0
 
         total_ms = (time.perf_counter() - t_total0) * 1000.0
+        cpu_total_s = max(0.0, total_ms / 1000.0)
+        cost = _estimate_cost(cpu_total_s, gpu_exec_s)
+
+        print(
+            f"reconstruct: solved={decoded.get('solved')} reason={decoded.get('reason')} "
+            f"size={upload_mb:.2f}MiB read={upload_read_ms:.0f}ms decode={decode_ms:.0f}ms "
+            f"gpuWall={gpu_wall_ms:.0f}ms gpuExec={gpu_exec_s*1000:.0f}ms infer={inference_ms:.0f}ms "
+            f"load={model_load_ms:.0f}ms solve={solve_ms:.0f}ms cfop={cfop_ms:.0f}ms "
+            f"fitted={decoded.get('fittedFrames')}/{decoded.get('totalFrames')} "
+            f"cost_active=${cost['activeTotalUsd']:.5f} cost_tail=${cost['withScaledownTailUsd']:.5f}"
+        )
+
         return {
             **decoded,
             "cfop": cfop_result,
+            "cost": cost,
             "timings": {
+                "uploadMb": round(upload_mb, 2),
+                "uploadReadMs": round(upload_read_ms, 1),
                 "modelLoadMs": round(model_load_ms, 1),
                 "decodeMs": round(decode_ms, 1),
                 "inferenceMs": round(inference_ms, 1),
+                "gpuWallMs": round(gpu_wall_ms, 1),
                 "solveMs": round(solve_ms, 1),
                 "cfopMs": round(cfop_ms, 1),
                 "totalMs": round(total_ms, 1),
                 "framesDecoded": frames_decoded,
-                "framesSampled": frames_sampled,
-                "providers": bbox_sess.get_providers(),
+                "framesSampled": len(frames),
+                "providers": providers,
             },
         }
 
@@ -454,11 +530,10 @@ except ImportError:
     modal = None
 
 if modal is not None:
-    image = (
+    cpu_image = (
         modal.Image.debian_slim(python_version="3.11")
         .apt_install("cmake", "g++", "build-essential", "libglib2.0-0", "libgl1")
-        .pip_install("fastapi[standard]", "python-multipart", "onnxruntime-gpu[cuda,cudnn]", "opencv-python-headless", "numpy")
-        .add_local_dir(str(REPO_ROOT / "packages" / "app" / "public" / "models"), remote_path="/models", copy=True)
+        .pip_install("fastapi[standard]", "python-multipart", "opencv-python-headless", "numpy")
         .add_local_dir(str(REPO_ROOT / "native" / "ios" / "Core"), remote_path="/src/native/ios/Core", copy=True)
         .add_local_dir(str(REPO_ROOT / "packages" / "cfop"), remote_path="/src/packages/cfop", copy=True)
         .add_local_dir(str(REPO_ROOT / "cloud"), remote_path="/src/cloud", copy=True)
@@ -471,35 +546,64 @@ if modal is not None:
         )
     )
 
+    gpu_image = (
+        modal.Image.debian_slim(python_version="3.11")
+        .apt_install("libglib2.0-0", "libgl1")
+        .pip_install("onnxruntime-gpu[cuda,cudnn]", "opencv-python-headless", "numpy")
+        .add_local_dir(str(REPO_ROOT / "packages" / "app" / "public" / "models"), remote_path="/models", copy=True)
+    )
+
     app = modal.App("cptimer-vision-api")
-    _SESSIONS = None
 
-    def _get_modal_sessions():
-        global _SESSIONS
-        if _SESSIONS is not None:
-            return _SESSIONS[0], _SESSIONS[1], 0.0
-        import onnxruntime as ort
+    @app.cls(
+        image=gpu_image,
+        gpu=os.environ.get("CPTIMER_MODAL_GPU", "T4"),
+        cpu=GPU_CORES,
+        memory=int(GPU_RAM_GIB * 1024),
+        scaledown_window=TAIL_WINDOW_S,
+        timeout=90,
+    )
+    class GpuVision:
+        @modal.enter()
+        def load(self):
+            import onnxruntime as ort
 
-        if hasattr(ort, "preload_dlls"):
-            ort.preload_dlls(cuda=True, cudnn=True)
-        t0 = time.perf_counter()
-        bbox_path = MODELS_DIR / BBOX_FILE
-        pose_path = MODELS_DIR / POSE_FILE
-        _verify_model(bbox_path, PINNED_SHA256[BBOX_FILE])
-        _verify_model(pose_path, PINNED_SHA256[POSE_FILE])
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        bbox_sess = ort.InferenceSession(str(bbox_path), providers=providers)
-        pose_sess = ort.InferenceSession(str(pose_path), providers=providers)
-        load_ms = (time.perf_counter() - t0) * 1000.0
-        _SESSIONS = (bbox_sess, pose_sess)
-        return bbox_sess, pose_sess, load_ms
+            if hasattr(ort, "preload_dlls"):
+                ort.preload_dlls(cuda=True, cudnn=True)
+            t0 = time.perf_counter()
+            bbox_path = MODELS_DIR / BBOX_FILE
+            pose_path = MODELS_DIR / POSE_FILE
+            _verify_model(bbox_path, PINNED_SHA256[BBOX_FILE])
+            _verify_model(pose_path, PINNED_SHA256[POSE_FILE])
+            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            self.bbox_sess = ort.InferenceSession(str(bbox_path), providers=providers)
+            self.pose_sess = ort.InferenceSession(str(pose_path), providers=providers)
+            self.load_ms = (time.perf_counter() - t0) * 1000.0
+            self.first_call = True
+
+        @modal.method()
+        def infer(self, frames: list) -> dict:
+            t0 = time.perf_counter()
+            payload, inference_ms, _ = _infer_frames_on_gpu(frames, self.bbox_sess, self.pose_sess)
+            exec_ms = (time.perf_counter() - t0) * 1000.0
+            load_ms = self.load_ms if self.first_call else 0.0
+            self.first_call = False
+            return {
+                "payload": payload,
+                "inferenceMs": inference_ms,
+                "modelLoadMs": load_ms,
+                "gpuExecMs": exec_ms,
+                "providers": self.bbox_sess.get_providers(),
+            }
 
     @app.function(
-        image=image,
-        gpu=os.environ.get("CPTIMER_MODAL_GPU", "T4"),
-        scaledown_window=60,
-        timeout=120,
+        image=cpu_image,
+        cpu=CPU_CORES,
+        memory=int(CPU_RAM_GIB * 1024),
+        scaledown_window=TAIL_WINDOW_S,
+        timeout=180,
     )
     @modal.asgi_app()
     def api():
-        return create_fastapi_app(_get_modal_sessions)
+        gpu_worker = GpuVision()
+        return create_fastapi_app(lambda frames: gpu_worker.infer.remote(frames))

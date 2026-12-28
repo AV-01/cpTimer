@@ -9,7 +9,7 @@ import { parseAlg } from '@cube/engine';
 import type { Penalty } from '@cube/timer';
 import { db, loadSettings } from '../data/db.js';
 import type { OrientationColour } from '../data/settings.js';
-import { activeCloudConfig, normaliseCloudPenalty, reconstructOnCloud } from './cloud-client.js';
+import { activeCloudConfig, normaliseCloudPenalty, reconstructOnCloud, type CloudCostEstimate } from './cloud-client.js';
 import type { DecodeReply, DecodeRequest } from './decode.worker.js';
 import { FINISH_GRACE_MS, finishPenaltyPatch } from './finish-penalty.js';
 import { cameraBoxTrack } from '../share/follow.js';
@@ -26,8 +26,8 @@ export type ReconstructStatus =
   | { stage: 'downloading'; solveId: string; modelName: string; fraction: number; attempt: number; queued: number }
   | { stage: 'loading-models'; solveId: string; modelName: string; fraction: number; queued: number }
   | { stage: 'decoding'; solveId: string; queued: number; backend?: ReconstructBackend; backendError?: string; thorough?: boolean }
-  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; durationMs?: number; readMs?: number; decodeMs?: number; backend?: ReconstructBackend; backendError?: string }
-  | { stage: 'failed'; solveId: string; reason: string; durationMs?: number; readMs?: number; decodeMs?: number; diagnosticsSaved?: boolean };
+  | { stage: 'done'; solveId: string; moves: number; solved: boolean; finishPenalty: Penalty | null; durationMs?: number; readMs?: number; decodeMs?: number; backend?: ReconstructBackend; backendError?: string; cost?: CloudCostEstimate; fittedFrames?: number; totalFrames?: number }
+  | { stage: 'failed'; solveId: string; reason: string; durationMs?: number; readMs?: number; decodeMs?: number; diagnosticsSaved?: boolean; cost?: CloudCostEstimate; fittedFrames?: number; totalFrames?: number };
 
 interface Job { solveId: string; scramble: string }
 
@@ -91,6 +91,9 @@ export function useVideoReconstruct(): VideoReconstruct {
       let readMs: number | undefined;
       let decodeMs: number | undefined;
       let diagnostics: ReconstructionDiagnostics | undefined;
+      let cloudCost: CloudCostEstimate | undefined;
+      let cloudFitted: number | undefined;
+      let cloudTotal: number | undefined;
       try {
         const video = await db.videos.get(job.solveId);
         if (!video) throw new Error('no video saved for this solve');
@@ -99,10 +102,11 @@ export function useVideoReconstruct(): VideoReconstruct {
         const cloud = activeCloudConfig(loadedSettings.cloudVision);
         if (cloud) {
           backend = 'cloud';
-          setStatus({ stage: 'reading', solveId: job.solveId, fraction: 0.25, queued, backend: 'cloud' });
+          setStatus({ stage: 'reading', solveId: job.solveId, fraction: 0, queued, backend: 'cloud' });
           const orient = loadedSettings.solvingOrientation;
           const topFace = orient ? FACE_OF[orient.top] : 'D';
           const frontFace = orient ? FACE_OF[orient.front] : 'B';
+          let lastCloudTick = 0;
           const cloudRes = await reconstructOnCloud({
             endpoint: cloud.endpoint,
             token: cloud.token,
@@ -112,9 +116,32 @@ export function useVideoReconstruct(): VideoReconstruct {
             stopMs,
             topFace,
             frontFace,
+            onPhase: (phase, uploadFraction) => {
+              if (!alive.current) return;
+              const now = Date.now();
+              if (phase === 'processing') {
+                setStatus({ stage: 'decoding', solveId: job.solveId, queued, backend: 'cloud' });
+              } else if (now - lastCloudTick >= 200 || uploadFraction >= 1) {
+                lastCloudTick = now;
+                setStatus({ stage: 'reading', solveId: job.solveId, fraction: uploadFraction, queued, backend: 'cloud' });
+              }
+            },
           });
           readMs = cloudRes.timings ? Math.round(cloudRes.timings.decodeMs + cloudRes.timings.inferenceMs) : undefined;
           decodeMs = cloudRes.timings ? Math.round(cloudRes.timings.solveMs) : undefined;
+          cloudCost = cloudRes.cost;
+          cloudFitted = cloudRes.fittedFrames;
+          cloudTotal = cloudRes.totalFrames;
+          if (cloudRes.cost || cloudRes.timings) {
+            console.info('Cloud GPU reconstruction:', {
+              solved: cloudRes.solved,
+              reason: cloudRes.reason,
+              fittedFrames: cloudRes.fittedFrames,
+              totalFrames: cloudRes.totalFrames,
+              timings: cloudRes.timings,
+              cost: cloudRes.cost,
+            });
+          }
           if (!cloudRes.ok || !cloudRes.solved || !cloudRes.report) {
             throw new Error(cloudRes.reason || 'Cloud GPU could not reconstruct a solved cube.');
           }
@@ -150,6 +177,9 @@ export function useVideoReconstruct(): VideoReconstruct {
             ...(readMs !== undefined ? { readMs } : {}),
             ...(decodeMs !== undefined ? { decodeMs } : {}),
             backend: 'cloud',
+            ...(cloudCost ? { cost: cloudCost } : {}),
+            ...(cloudFitted !== undefined ? { fittedFrames: cloudFitted } : {}),
+            ...(cloudTotal !== undefined ? { totalFrames: cloudTotal } : {}),
           });
           current.current = null;
           persist();
@@ -248,7 +278,18 @@ export function useVideoReconstruct(): VideoReconstruct {
         const reason = err instanceof Error ? err.message : String(err);
         const durationMs = Math.round(performance.now() - startedAt);
         writeVisionJournal({ stage: 'failed', solveId: job.solveId, reason, durationMs, ...(readMs !== undefined ? { readMs } : {}), ...(decodeMs !== undefined ? { decodeMs } : {}), ...(backend ? { backend } : {}), ...(backendError ? { webgpuError: backendError } : {}), ...(diagnostics ? { diagnostics } : {}) });
-        setStatus({ stage: 'failed', solveId: job.solveId, reason, durationMs, ...(readMs !== undefined ? { readMs } : {}), ...(decodeMs !== undefined ? { decodeMs } : {}), ...(diagnostics ? { diagnosticsSaved: true } : {}) });
+        setStatus({
+          stage: 'failed',
+          solveId: job.solveId,
+          reason,
+          durationMs,
+          ...(readMs !== undefined ? { readMs } : {}),
+          ...(decodeMs !== undefined ? { decodeMs } : {}),
+          ...(diagnostics ? { diagnosticsSaved: true } : {}),
+          ...(cloudCost ? { cost: cloudCost } : {}),
+          ...(cloudFitted !== undefined ? { fittedFrames: cloudFitted } : {}),
+          ...(cloudTotal !== undefined ? { totalFrames: cloudTotal } : {}),
+        });
       }
       current.current = null;
       persist();
@@ -298,20 +339,31 @@ const elapsedText = (ms: number | undefined, readMs?: number, decodeMs?: number)
   return ` (${(ms / 1000).toFixed(1)}s${breakdown})`;
 };
 
+const costText = (c?: CloudCostEstimate, fitted?: number, total?: number) => {
+  const parts: string[] = [];
+  if (fitted !== undefined && total !== undefined) parts.push(`${fitted}/${total} fitted`);
+  if (c) parts.push(`est. ~$${c.activeTotalUsd.toFixed(4)} active (up to ~$${c.withScaledownTailUsd.toFixed(4)} w/ ${c.tailWindowS}s idle tail)`);
+  return parts.length ? ` · ${parts.join(' · ')}` : '';
+};
+
 /** Short text on how this solve's reconstruction is going or went. */
 export function reconstructNote(s: ReconstructStatus): string | null {
   switch (s.stage) {
-    case 'reading': return `Reading video${backendTag(s, true)}${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`;
+    case 'reading': return s.backend === 'cloud'
+      ? `Uploading video (Cloud GPU)${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`
+      : `Reading video${backendTag(s, true)}${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : '…'}`;
     case 'downloading': return `Downloading ${s.modelName} (${s.attempt}/3)…${s.fraction ? ` ${Math.round(100 * s.fraction)}%` : ''}`;
     case 'loading-models': return `Loading verified ${s.modelName}…`;
-    case 'decoding': return `Working out the moves${s.thorough ? ' (thorough pass)' : ''}…${backendTag(s, true)}`;
+    case 'decoding': return s.backend === 'cloud'
+      ? 'Analyzing on Cloud GPU…'
+      : `Working out the moves${s.thorough ? ' (thorough pass)' : ''}…${backendTag(s, true)}`;
     case 'done': {
-      const tag = backendTag(s, true) + elapsedText(s.durationMs, s.readMs, s.decodeMs);
+      const tag = backendTag(s, true) + elapsedText(s.durationMs, s.readMs, s.decodeMs) + costText(s.cost, s.fittedFrames, s.totalFrames);
       return s.finishPenalty
         ? `Done: ${s.moves} moves${tag}. ${s.finishPenalty} from the camera finish check.`
         : s.solved ? `Done: ${s.moves} moves${tag}.` : `Done: ${s.moves} moves${tag}, but they don't end solved.`;
     }
-    case 'failed': return `Couldn't reconstruct: ${s.reason}${elapsedText(s.durationMs, s.readMs, s.decodeMs)}${s.diagnosticsSaved ? ' Diagnostics are saved in Settings → Vision → Test WebGPU.' : ''}`;
+    case 'failed': return `Couldn't reconstruct: ${s.reason}${elapsedText(s.durationMs, s.readMs, s.decodeMs)}${costText(s.cost, s.fittedFrames, s.totalFrames)}${s.diagnosticsSaved ? ' Diagnostics are saved in Settings → Vision → Test WebGPU.' : ''}`;
     default: return null;
   }
 }
@@ -328,7 +380,9 @@ export function reconstructProgress(r: Pick<VideoReconstruct, 'status' | 'queued
   if (s.stage === 'loading-models' && s.solveId === solveId) {
     return s.modelName.includes('bbox') ? 0.1 : 0.2;
   }
-  if (s.stage === 'reading' && s.solveId === solveId) return 0.2 + 0.65 * s.fraction;
+  if (s.stage === 'reading' && s.solveId === solveId) {
+    return s.backend === 'cloud' ? 0.75 * s.fraction : 0.2 + 0.65 * s.fraction;
+  }
   if (s.stage === 'decoding' && s.solveId === solveId) return 0.9;
   return r.queued.includes(solveId) ? 0 : null;
 }

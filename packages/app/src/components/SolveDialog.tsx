@@ -52,6 +52,8 @@ interface Props {
   /** What reconstruction is doing for this solve right now, if anything. */
   reconstructNote?: string | null;
   reconstructBusy?: boolean;
+  /** 0..1 progress value for the loading bar, or null when idle/indeterminate. */
+  reconstructProgress?: number | null;
   /** Optional Modal cloud GPU endpoint for CFOP decision review. */
   cloudVision?: { endpoint: string; token?: string } | null;
 }
@@ -407,8 +409,31 @@ export function SolveDialog(props: Props) {
                   {props.reconstructNote?.startsWith("Couldn't reconstruct:") ? 'Retry reconstruction' : solve.reconstruction?.source === 'video' ? 'Reconstruct again from video' : 'Reconstruct from video'}
                 </button>}
                 {props.onReconstruct && <>
-                  <span className="muted">Runs on this device. WebGPU is used when available; otherwise reconstruction falls back to slower CPU WASM. Verified model weights are cached on this device after their first direct download from the original public source; the recording stays here.</span>
+                  <span className="muted">
+                    {props.cloudVision
+                      ? 'Cloud GPU (Modal) is enabled: the clip uploads to your endpoint for T4 inference + CFOP analysis and is deleted immediately after processing.'
+                      : 'Runs on this device. WebGPU is used when available; otherwise reconstruction falls back to slower CPU WASM. Verified model weights are cached on this device after their first direct download from the original public source; the recording stays here.'}
+                  </span>
                 </>}
+                {props.reconstructBusy && (
+                  <div
+                    className="solve-recon-progress"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={props.reconstructProgress !== null && props.reconstructProgress !== undefined ? Math.round(props.reconstructProgress * 100) : undefined}
+                    aria-label="Reconstruction progress"
+                  >
+                    <div
+                      className={props.reconstructProgress !== null && props.reconstructProgress !== undefined && props.reconstructProgress < 0.89 ? 'solve-recon-bar' : 'solve-recon-bar indeterminate'}
+                      style={
+                        props.reconstructProgress !== null && props.reconstructProgress !== undefined && props.reconstructProgress < 0.89
+                          ? { width: `${Math.max(4, Math.min(100, Math.round(props.reconstructProgress * 100)))}%` }
+                          : undefined
+                      }
+                    />
+                  </div>
+                )}
                 {props.reconstructNote && <span className="muted">{props.reconstructNote}</span>}
                 {props.reconstructNote?.startsWith("Couldn't reconstruct:") && lastVisionJournal()?.solveId === solve.id && (
                   <button type="button" className="ghost" onClick={() => downloadVisionJournal()}>Download diagnostics</button>
