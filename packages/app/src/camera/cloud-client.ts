@@ -42,6 +42,9 @@ export interface CloudReconstructResponse {
   reason?: string;
   fittedFrames?: number;
   totalFrames?: number;
+  decodedMoves?: number;
+  score?: number;
+  log?: string[];
   report?: CloudReport | null;
   cfop?: unknown;
   timings?: CloudTimings;

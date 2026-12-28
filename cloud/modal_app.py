@@ -472,9 +472,13 @@ def create_fastapi_app(infer_remote):
             del raw_bytes
         decode_ms = (time.perf_counter() - t_dec0) * 1000.0
 
+        # Normalize timestamps to 0-based solve clock so CubeDecoder (which assumes startMs=0)
+        # doesn't treat pre-solve inspection frames as part of the solve.
+        rel_frames = [(t_ms - start_ms, jpg_bytes) for (t_ms, jpg_bytes) in frames]
+
         # 2. Call the T4 GPU worker ONLY for ONNX bbox+pose inference!
         t_gpu0 = time.perf_counter()
-        gpu_res = infer_remote(frames)
+        gpu_res = await infer_remote(rel_frames)
         gpu_wall_ms = (time.perf_counter() - t_gpu0) * 1000.0
         payload = gpu_res["payload"]
         inference_ms = float(gpu_res["inferenceMs"])
@@ -483,7 +487,7 @@ def create_fastapi_app(infer_remote):
         gpu_exec_s = (float(gpu_res["gpuExecMs"]) + model_load_ms) / 1000.0
 
         # 3. Run C++17 fitter + legal-move decoder on the cheap CPU container.
-        cli_stop = float(stop_ms) if stop_ms > 0 else 0.0
+        cli_stop = max(0.0, float(stop_ms) - start_ms) if stop_ms > start_ms else max(0.0, float(stop_ms))
         t_solve0 = time.perf_counter()
         proc = subprocess.run(
             [str(CLOUD_BIN), scramble.strip(), f"{cli_stop:.3f}", top_face, front_face, "80"],
@@ -496,6 +500,16 @@ def create_fastapi_app(infer_remote):
         if proc.returncode != 0:
             raise HTTPException(status_code=500, detail="Native reconstruction process failed.")
         decoded = json.loads(proc.stdout.decode("utf-8"))
+
+        # Shift returned move timestamps back onto the clip clock for client compatibility.
+        if start_ms > 0 and decoded.get("report") and decoded["report"].get("moves"):
+            for m in decoded["report"]["moves"]:
+                if m.get("startMs", 0) < 0 or m.get("endMs", 0) < 0:
+                    m["startMs"] = start_ms - 1.0
+                    m["endMs"] = start_ms - 1.0
+                else:
+                    m["startMs"] = float(m["startMs"]) + start_ms
+                    m["endMs"] = float(m["endMs"]) + start_ms
 
         # 4. Run C++17 CFOP decision review on CPU.
         cfop_result = None
@@ -529,10 +543,11 @@ def create_fastapi_app(infer_remote):
 
         print(
             f"reconstruct: mode={'pack' if use_pack else 'video'} solved={decoded.get('solved')} reason={decoded.get('reason')} "
+            f"start={start_ms:.0f}ms stop={stop_ms:.0f}ms dur={cli_stop:.0f}ms "
             f"size={upload_mb:.2f}MiB read={upload_read_ms:.0f}ms decode={decode_ms:.0f}ms "
             f"gpuWall={gpu_wall_ms:.0f}ms gpuExec={gpu_exec_s*1000:.0f}ms infer={inference_ms:.0f}ms "
             f"load={model_load_ms:.0f}ms solve={solve_ms:.0f}ms cfop={cfop_ms:.0f}ms "
-            f"fitted={decoded.get('fittedFrames')}/{decoded.get('totalFrames')} "
+            f"fitted={decoded.get('fittedFrames')}/{decoded.get('totalFrames')} moves={decoded.get('decodedMoves')} "
             f"cost_active=${cost['activeTotalUsd']:.5f} cost_tail=${cost['withScaledownTailUsd']:.5f}"
         )
 
@@ -641,4 +656,8 @@ if modal is not None:
     @modal.asgi_app()
     def api():
         gpu_worker = GpuVision()
-        return create_fastapi_app(lambda frames: gpu_worker.infer.remote(frames))
+
+        async def _infer_async(frames: list) -> dict:
+            return await gpu_worker.infer.remote.aio(frames)
+
+        return create_fastapi_app(_infer_async)

@@ -425,12 +425,10 @@ export function SolveDialog(props: Props) {
                     aria-label="Reconstruction progress"
                   >
                     <div
-                      className={props.reconstructProgress !== null && props.reconstructProgress !== undefined && props.reconstructProgress < 0.89 ? 'solve-recon-bar' : 'solve-recon-bar indeterminate'}
-                      style={
-                        props.reconstructProgress !== null && props.reconstructProgress !== undefined && props.reconstructProgress < 0.89
-                          ? { width: `${Math.max(4, Math.min(100, Math.round(props.reconstructProgress * 100)))}%` }
-                          : undefined
-                      }
+                      className="solve-recon-bar"
+                      style={{
+                        width: `${Math.max(2, Math.min(100, Math.round((props.reconstructProgress ?? 0) * 100)))}%`,
+                      }}
                     />
                   </div>
                 )}

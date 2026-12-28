@@ -150,9 +150,17 @@ int main(int argc, char** argv) {
             << ",\"reason\":\"" << jsonEscape(rec.reason) << "\""
             << ",\"fittedFrames\":" << fittedFrames
             << ",\"totalFrames\":" << frameCount
+            << ",\"decodedMoves\":" << rec.decodedMoves
+            << ",\"score\":" << rec.score
             << ",\"fitMs\":" << fitMs
             << ",\"searchMs\":" << searchMs
-            << ",\"report\":";
+            << ",\"log\":[";
+  const size_t logStart = rec.log.size() > 12 ? rec.log.size() - 12 : 0;
+  for (size_t i = logStart; i < rec.log.size(); ++i) {
+    if (i > logStart) std::cout << ',';
+    std::cout << '"' << jsonEscape(rec.log[i]) << '"';
+  }
+  std::cout << "],\"report\":";
   if (rec.ok) {
     auto report = cube::summarizeSolve(scramble, stopMs, rec, nullptr);
     std::cout << cube::coreReportToJson(report);
